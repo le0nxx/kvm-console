@@ -224,6 +224,10 @@ export class KvmSession {
   private viewerReady = false;
   /** Privileges + sessionStorage the firmware's viewer inherits from a popup opener. */
   private viewerSeed?: ViewerSeed;
+  /** AMI MegaRAC UI (Inspur ISBMC and white labels): single-tab web session policy. */
+  private amiUi = false;
+  /** Whether the pane is currently on screen (grid/focus layout). */
+  private visible = false;
   private crashCount = 0;
   private vncActive = false;
   private vncUrl?: string;
@@ -1623,6 +1627,15 @@ export class KvmSession {
    * Contain-fit the embedded viewer's canvas: the whole framebuffer stays
    * visible at the largest size that fits the pane, aspect ratio untouched.
    */
+  /**
+   * Show only the console framebuffer inside the pane.
+   *
+   * The vendor viewer is a full admin UI (toolbar, hot-key menus, status bar);
+   * in a small pane that chrome eats most of the tile. Walking up from the
+   * canvas and hiding every sibling leaves just the video, which is then
+   * contain-scaled to the largest size the pane allows — whole picture, aspect
+   * ratio untouched, never cropped, letterboxed on the app background.
+   */
   private async fitViewer(wc: Electron.WebContents): Promise<void> {
     try {
       wc.setZoomFactor(1);
@@ -1631,46 +1644,70 @@ export class KvmSession {
     }
     await sleep(30);
     const code = `(() => {
-      const c = document.querySelector('canvas');
+      // Firmware keeps scratch canvases around; the framebuffer is the largest.
+      const canvases = Array.from(document.querySelectorAll('canvas')).filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 32 && r.height > 32;
+      });
+      canvases.sort((a, b) => {
+        const ra = a.getBoundingClientRect();
+        const rb = b.getBoundingClientRect();
+        return rb.width * rb.height - ra.width * ra.height;
+      });
+      const c = canvases[0];
       if (!c) return null;
-      const style = document.getElementById('__kvm_viewer_fit');
-      if (style) style.remove();
-      c.style.position = '';
-      c.style.left = '';
-      c.style.top = '';
-      c.style.width = '';
-      c.style.height = '';
-      c.style.maxWidth = '';
-      c.style.maxHeight = '';
-      c.style.margin = '';
       c.style.transform = '';
+      c.style.transformOrigin = '';
+      const head = document.head || document.documentElement;
+      document.documentElement.style.setProperty('background', '#05070b', 'important');
+      if (document.body) document.body.style.setProperty('background', '#05070b', 'important');
+      let sheet = document.getElementById('__kvm_viewer_fit');
+      if (!sheet) {
+        sheet = document.createElement('style');
+        sheet.id = '__kvm_viewer_fit';
+        head.appendChild(sheet);
+      }
+      sheet.textContent =
+        'html,body{overflow:hidden !important;background:#05070b !important;height:100% !important;}' +
+        '::-webkit-scrollbar{display:none !important;width:0 !important;height:0 !important;}';
+      // Keep only the canvas: hide every sibling on the path up to <body> and
+      // neutralise the containers the firmware sized for its own chrome.
+      let node = c;
+      for (let depth = 0; depth < 12 && node && node !== document.body; depth++) {
+        const parent = node.parentElement;
+        if (!parent) break;
+        for (const sibling of Array.from(parent.children)) {
+          if (sibling !== node) {
+            sibling.style.setProperty('display', 'none', 'important');
+          }
+        }
+        parent.style.setProperty('overflow', 'visible', 'important');
+        parent.style.setProperty('padding', '0', 'important');
+        parent.style.setProperty('margin', '0', 'important');
+        parent.style.setProperty('border', '0', 'important');
+        // Letterbox must not show the firmware's white page behind the video.
+        parent.style.setProperty('background', 'transparent', 'important');
+        parent.style.setProperty('box-shadow', 'none', 'important');
+        node = parent;
+      }
       const r = c.getBoundingClientRect();
-      const nw = Math.round(r.width) || c.width;
-      const nh = Math.round(r.height) || c.height;
-      const status = document.querySelector('.statusbar, .h5-statusbar');
-      const bottom = status ? Math.round(status.getBoundingClientRect().height) : 0;
-      const availW = Math.max(0, window.innerWidth);
-      const availH = Math.max(0, window.innerHeight - Math.max(0, Math.round(r.top)) - bottom);
-      if (!nw || !nh || !availW || !availH) return null;
+      const nw = Math.max(1, Math.round(r.width));
+      const nh = Math.max(1, Math.round(r.height));
+      const availW = Math.max(1, window.innerWidth);
+      const availH = Math.max(1, window.innerHeight);
       const k = Math.min(availW / nw, availH / nh);
       const w = Math.max(1, Math.floor(nw * k));
       const h = Math.max(1, Math.floor(nh * k));
-      const head = document.head || document.documentElement;
-      const sheet = document.createElement('style');
-      sheet.id = '__kvm_viewer_fit';
-      sheet.textContent = 'html,body{overflow:hidden !important;}';
-      head.appendChild(sheet);
-      // Scale without touching layout: the firmware positions the canvas
-      // inside its own containers, so shrinking its box leaves gaps.
       const dx = Math.round((availW - w) / 2 - r.left);
+      const dy = Math.round((availH - h) / 2 - r.top);
       c.style.transformOrigin = 'top left';
-      c.style.transform = 'translate(' + dx + 'px, 0px) scale(' + k + ')';
-      return { nw, nh, w, h, k, dx, left: Math.round(r.left) };
+      c.style.transform = 'translate(' + dx + 'px,' + dy + 'px) scale(' + k + ')';
+      return { nw, nh, w, h, k, availW, availH };
     })()`;
     const res = await Promise.race([
       wc.executeJavaScript(code, true).catch(() => null),
       sleep(3000).then(() => null),
-    ]) as { nw: number; nh: number; w: number; h: number; k: number; dx: number } | null;
+    ]) as { nw: number; nh: number; w: number; h: number; k: number } | null;
     if (res) debugSession({ event: 'fit-viewer', id: this.id, ...res });
   }
 
@@ -1989,6 +2026,15 @@ export class KvmSession {
   private async patchPopupBridge(): Promise<void> {
     const wc = this.view.webContents;
     if (wc.isDestroyed()) return;
+    if (!this.amiUi) {
+      const ami = await this.frameExec<boolean>(
+        wc.mainFrame,
+        `Boolean(document.getElementById('id_ql_kvm') || document.getElementById('h5kvm') ||
+           document.querySelector('script[src*="source.min.js"], script[src*="viewer.min.js"]'))`,
+        2500,
+      ).catch(() => false);
+      if (ami) this.amiUi = true;
+    }
     await wc
       .executeJavaScript(
         `(() => {
@@ -2058,19 +2104,24 @@ export class KvmSession {
 
   setVisible(visible: boolean, rect?: Rect): void {
     if (this.disposed) return;
+    this.visible = visible;
     if (rect) this.lastBounds = rect;
     const b = (rect ?? this.lastBounds ?? this.hiddenBounds) as Rect;
     const hidden = { x: 0, y: 0, width: 1, height: 1 };
-    const active = this.webOpen && this.webView ? this.webView : this.view;
+    // Exactly one surface is on screen: the vendor web UI when it was asked
+    // for, otherwise the embedded console viewer, otherwise the console page.
+    const showWeb = this.webOpen && !!this.webView;
+    const showViewer = !showWeb && this.viewerActive;
+    const active = showWeb ? this.webView : showViewer ? this.viewer : this.view;
     try {
-      // Always apply both views: stale hidden web views would otherwise cover
+      // Always apply every view: stale hidden ones would otherwise cover
       // other panes after a toggle.
-      this.view.setBounds(visible ? b : hidden);
-      this.webView?.setBounds(visible ? b : hidden);
+      this.view.setBounds(visible && !showWeb && !showViewer ? b : hidden);
+      this.webView?.setBounds(visible && showWeb ? b : hidden);
       this.view.setVisible(visible && active === this.view);
       this.webView?.setVisible(visible && active === this.webView);
-      this.viewer?.setBounds(visible ? b : hidden);
-      this.viewer?.setVisible(visible && this.viewerActive);
+      this.viewer?.setBounds(visible && showViewer ? b : hidden);
+      this.viewer?.setVisible(visible && showViewer);
     } catch {
       /* view may be gone during teardown */
     }
@@ -2533,9 +2584,14 @@ export class KvmSession {
 
   ensureWebView(): WebContentsView {
     if (!this.webView || this.webView.webContents.isDestroyed()) {
+      // AMI MegaRAC allows one browser session per cookie jar: opening its UI
+      // in a second tab (our web pane) trips "already a session is running in
+      // this browser" and redirects to blank.html. Give that family its own
+      // throwaway partition and log in again instead.
+      const partition = this.amiUi ? `kvm-web-${this.id}` : 'persist:kvm';
       this.webView = new WebContentsView({
         webPreferences: {
-          partition: 'persist:kvm',
+          partition,
           preload: path.join(__dirname, '../preload/session.js'),
           nodeIntegrationInSubFrames: true,
           contextIsolation: true,
@@ -2575,9 +2631,47 @@ export class KvmSession {
     } catch {
       /* keep whatever the BMC returned */
     }
+    // AMI firmware bounces a second tab of the same session to blank.html; if
+    // that happened before we recognised the UI, reopen it in its own jar.
+    if (!this.amiUi && /\/blank\.html(?:[?#]|$)/i.test(this.webView.webContents.getURL())) {
+      this.amiUi = true;
+      await this.rebuildWebView();
+      return;
+    }
     await this.attemptWebLogin();
     await this.dismissWebWarnings();
     await this.decorateWebFrame();
+  }
+
+  /** Recreate the web pane with its own cookie jar (AMI single-tab policy). */
+  private async rebuildWebView(): Promise<void> {
+    const old = this.webView;
+    this.webView = null;
+    this.webLoginBusy = false;
+    if (old) {
+      try {
+        sessionsByWebContents.delete(old.webContents.id);
+      } catch {
+        /* ignore */
+      }
+      try {
+        this.win.contentView.removeChildView(old);
+      } catch {
+        /* ignore */
+      }
+      try {
+        old.webContents.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    const view = this.ensureWebView();
+    try {
+      this.win.contentView.addChildView(view);
+      this.setVisible(this.visible, this.lastBounds);
+    } catch {
+      /* ignore */
+    }
   }
 
   private async decorateWebFrame(): Promise<void> {
@@ -2692,7 +2786,7 @@ export class KvmSession {
         const ready = await wc
           .executeJavaScript(
             `(() => {
-              const u = document.querySelector('#account, input[name="username"], #username');
+              const u = document.querySelector('#account, #userid, input[name="username"], #username');
               const p = document.querySelector('#loginPwd, input[name="password"], #password');
               const vis = (e) => e && e.getBoundingClientRect().width > 4;
               return Boolean(vis(u) && vis(p));
@@ -2714,7 +2808,7 @@ export class KvmSession {
           }
           return 0;
         };
-        const u = await find(['#account', 'input[name="username"]', '#username', 'input[name="user"]']);
+        const u = await find(['#account', '#userid', 'input[name="username"]', '#username', 'input[name="user"]']);
         const p = await find(['#loginPwd', 'input[name="password"]', '#password', 'input[type="password"]']);
         if (!u || !p) {
           await sleep(700);
@@ -2750,7 +2844,7 @@ export class KvmSession {
           .executeJavaScript(
             `(() => {
               const nodes = [...document.querySelectorAll('button,#btLogin,input[type=submit],[role=button]')];
-              const b = nodes.find((x) => /log\\s*in|登录/i.test(((x.innerText || x.value || '') + '').trim()));
+              const b = nodes.find((x) => /log\\s*in|sign\\s*in|登录|登陆/i.test(((x.innerText || x.value || '') + '').trim()));
               if (!b) return null;
               const r = b.getBoundingClientRect();
               if (r.width < 4) return null;
