@@ -33,6 +33,7 @@ import {
   type ShortcutDef,
 } from './shortcuts';
 import { autoGridFor, clampRect, gridRects } from './layout';
+import { setFrameBackdrop } from './session';
 import { startMockBmc, type MockBmc } from './mock';
 import { hostCount, localSubnets, scanSubnet } from './scanner';
 import { ensureDellLicense, installLicenseFile } from './dell-license';
@@ -68,6 +69,7 @@ const DEMO = ARGS.includes('--demo');
 const SMOKE = ARGS.includes('--smoke');
 const CAPTURE = ARGS.includes('--capture');
 const ARTIFACTS = path.join(process.cwd(), 'artifacts');
+setFrameBackdrop(nativeTheme.shouldUseDarkColors ? '#07090f' : '#f4f6fb');
 // In the grid we only surface live consoles; manual/error tiles show their
 // status face with buttons so the actions stay clickable.
 const GRID_VISIBLE = new Set(['login', 'kvm', 'ready']);
@@ -445,7 +447,7 @@ function applyLayout(): void {
 
   if (mode === 'grid') {
     const gridArea = toolsOpen ? { ...area, width: Math.max(360, area.width - 720) } : area;
-    const rects = gridRects(gridArea, { ...layoutSpec, gap: 8, inset: 2 });
+    const rects = gridRects(gridArea, { ...layoutSpec, gap: 8, inset: 0 });
     if (gridSel >= sessions.length) gridSel = Math.max(0, sessions.length - 1);
     sessions.forEach((session, index) => {
       const rect = rects[index];
@@ -1200,6 +1202,12 @@ function registerIpc(): void {
       height: Math.round(rect.height),
     };
     applyLayout();
+  });
+
+  ipcMain.on('ui:theme', (_e, light: boolean) => {
+    const color = light ? '#f4f6fb' : '#07090f';
+    setFrameBackdrop(color);
+    for (const session of manager?.order() ?? []) session.applyFrameBackdrop(color);
   });
 
   /* ------------------------------------------------------------- scanner */

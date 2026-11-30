@@ -55,6 +55,7 @@ function applyTheme() {
   if (next !== appliedTheme) {
     appliedTheme = next;
     document.documentElement.dataset.theme = next;
+    api.setTheme?.(light);
   }
   const select = el('set-theme');
   if (select && select.value !== themeMode) select.value = themeMode;

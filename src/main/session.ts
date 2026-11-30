@@ -33,6 +33,16 @@ import {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/**
+ * Colour painted in the square corner slivers outside the rounded console
+ * frame. It mirrors the shell's grid background so a rectangular native view
+ * reads as a rounded card. Updated from the renderer's effective theme.
+ */
+let frameBackdrop = '#07090f';
+export function setFrameBackdrop(color: string): void {
+  frameBackdrop = color;
+}
+
 /** Resolves true when a TCP port accepts a connection within `timeoutMs`. */
 function tcpOpen(host: string, port: number, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -1440,18 +1450,35 @@ export class KvmSession {
     try {
       await wc.insertCSS(`
         #__kvm_frame_border {
-          position: fixed; inset: 0; border-radius: 12px; pointer-events: none;
+          position: fixed; inset: 0; border-radius: 10px; pointer-events: none;
           box-shadow: inset 0 0 0 1px rgba(128, 136, 145, 0.55);
           z-index: 2147483647;
+        }
+        /* Fill the square slivers outside the rounded frame with the console
+           colour so the native view's corners don't show a white wedge. */
+        #__kvm_corners {
+          position: fixed; inset: 0; pointer-events: none; z-index: 2147483647;
+          background:
+            radial-gradient(circle at 100% 100%, transparent 10px, var(--kvm-corner, #07090f) 10px) top left / 10px 10px no-repeat,
+            radial-gradient(circle at 0 100%, transparent 10px, var(--kvm-corner, #07090f) 10px) top right / 10px 10px no-repeat,
+            radial-gradient(circle at 100% 0, transparent 10px, var(--kvm-corner, #07090f) 10px) bottom left / 10px 10px no-repeat,
+            radial-gradient(circle at 0 0, transparent 10px, var(--kvm-corner, #07090f) 10px) bottom right / 10px 10px no-repeat;
         }
       `);
       await wc.executeJavaScript(
         `(() => {
+          const root = document.body || document.documentElement;
           let el = document.getElementById('__kvm_frame_border');
           if (!el) {
             el = document.createElement('div');
             el.id = '__kvm_frame_border';
-            (document.body || document.documentElement).appendChild(el);
+            root.appendChild(el);
+          }
+          document.documentElement.style.setProperty('--kvm-corner', ${JSON.stringify(frameBackdrop)});
+          if (!document.getElementById('__kvm_corners')) {
+            const cs = document.createElement('div');
+            cs.id = '__kvm_corners';
+            root.appendChild(cs);
           }
           return true;
         })()`,
@@ -1552,6 +1579,17 @@ export class KvmSession {
   }
 
   /** Grid keyboard selection highlight, injected above the unmodified vendor page. */
+  /** Update the corner-mask colour on already-loaded pages (theme switch). */
+  applyFrameBackdrop(color = frameBackdrop): void {
+    for (const v of [this.view, this.webView]) {
+      const wc = v?.webContents;
+      if (!wc || wc.isDestroyed()) continue;
+      void wc
+        .executeJavaScript(`document.documentElement.style.setProperty('--kvm-corner', ${JSON.stringify(color)})`)
+        .catch(() => undefined);
+    }
+  }
+
   setGridSelected(on: boolean): void {
     const views = [this.view, this.webView].filter(Boolean) as WebContentsView[];
     for (const v of views) {
@@ -1566,14 +1604,14 @@ export class KvmSession {
               if (!el) {
                 el = document.createElement('div');
                 el.id = '__kvm_grid_sel';
-                el.style.cssText = 'position:fixed;inset:0;border-radius:12px;pointer-events:none;z-index:2147483646;border:3px solid #3daee9;box-sizing:border-box;';
+                el.style.cssText = 'position:fixed;inset:0;border-radius:10px;pointer-events:none;z-index:2147483646;border:3px solid #3daee9;box-sizing:border-box;';
                 (document.body || document.documentElement).appendChild(el);
               }
               el.style.display = ${on ? "'block'" : "'none'"};
               const frame = document.getElementById('__kvm_frame_border');
               if (frame) {
                 frame.style.inset = ${on ? "'3px'" : "''"};
-                frame.style.borderRadius = ${on ? "'9px'" : "''"};
+                frame.style.borderRadius = ${on ? "'10px'" : "''"};
               }
               return true;
             })()`,
@@ -2109,18 +2147,35 @@ export class KvmSession {
     try {
       await wc.insertCSS(`
         #__kvm_frame_border {
-          position: fixed; inset: 0; border-radius: 12px; pointer-events: none;
+          position: fixed; inset: 0; border-radius: 10px; pointer-events: none;
           box-shadow: inset 0 0 0 1px rgba(128, 136, 145, 0.55);
           z-index: 2147483647;
+        }
+        /* Fill the square slivers outside the rounded frame with the console
+           colour so the native view's corners don't show a white wedge. */
+        #__kvm_corners {
+          position: fixed; inset: 0; pointer-events: none; z-index: 2147483647;
+          background:
+            radial-gradient(circle at 100% 100%, transparent 10px, var(--kvm-corner, #07090f) 10px) top left / 10px 10px no-repeat,
+            radial-gradient(circle at 0 100%, transparent 10px, var(--kvm-corner, #07090f) 10px) top right / 10px 10px no-repeat,
+            radial-gradient(circle at 100% 0, transparent 10px, var(--kvm-corner, #07090f) 10px) bottom left / 10px 10px no-repeat,
+            radial-gradient(circle at 0 0, transparent 10px, var(--kvm-corner, #07090f) 10px) bottom right / 10px 10px no-repeat;
         }
       `);
       await wc.executeJavaScript(
         `(() => {
+          const root = document.body || document.documentElement;
           let el = document.getElementById('__kvm_frame_border');
           if (!el) {
             el = document.createElement('div');
             el.id = '__kvm_frame_border';
-            (document.body || document.documentElement).appendChild(el);
+            root.appendChild(el);
+          }
+          document.documentElement.style.setProperty('--kvm-corner', ${JSON.stringify(frameBackdrop)});
+          if (!document.getElementById('__kvm_corners')) {
+            const cs = document.createElement('div');
+            cs.id = '__kvm_corners';
+            root.appendChild(cs);
           }
           return true;
         })()`,

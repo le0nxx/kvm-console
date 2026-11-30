@@ -124,7 +124,7 @@ kbd {
   position: relative;
   min-width: 0; min-height: 0;
   border: 2px solid #182338;
-  border-radius: 5px;
+  border-radius: 10px;
   background: #070b12;
   overflow: hidden;
 }

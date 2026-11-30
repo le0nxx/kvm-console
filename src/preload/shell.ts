@@ -54,6 +54,7 @@ const api = {
   combo: (id: string, keys: string[]) => ipcRenderer.invoke('session:combo', id, keys),
   setLayout: (cols: number, rows: number) => ipcRenderer.invoke('ui:layout', cols, rows),
   setGrid: (rect: { x: number; y: number; width: number; height: number }) => ipcRenderer.send('ui:grid', rect),
+  setTheme: (light: boolean) => ipcRenderer.send('ui:theme', light),
 
   scanStart: (cidr: string) => ipcRenderer.invoke('scan:start', cidr),
   scanCancel: () => ipcRenderer.invoke('scan:cancel'),
