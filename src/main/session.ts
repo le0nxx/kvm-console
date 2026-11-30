@@ -4,6 +4,7 @@ import net from 'node:net';
 import path from 'node:path';
 import type { Device, DownloadEvent, Rect, SessionSnapshot, SessionState } from './types';
 import { VENDORS } from './store';
+import { fitScale } from './layout';
 import { clearDellSessions } from './dell-session';
 import { ensureDellVnc } from './dell-vnc';
 import { RedfishClient, type RedfishCollection } from './redfish';
@@ -1515,10 +1516,10 @@ export class KvmSession {
 
     let zoom: number;
     if (info.cw > 2 && info.ch > 2) {
-      // Contain: keep the whole console visible, preserve aspect ratio.
-      zoom = Math.min(rect.width / info.cw, rect.height / (info.top + info.ch));
+      // Contain: show the whole console, preserving aspect ratio.
+      zoom = fitScale(info.cw, info.top + info.ch, rect.width, rect.height);
     } else if (info.sw > 2 && info.sh > 2) {
-      zoom = Math.min(rect.width / info.sw, rect.height / info.sh);
+      zoom = fitScale(info.sw, info.sh, rect.width, rect.height);
     } else {
       return;
     }

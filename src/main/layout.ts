@@ -36,6 +36,27 @@ export function gridRects(area: Rect, spec: GridSpec = DEFAULT_GRID): Rect[] {
   return out;
 }
 
+/**
+ * Default grid by open-pane count: 1 → focus, 2-4 → 2×2, 5-6 → 3×2,
+ * 7-9 → 3×3, 10+ → 4×3.
+ */
+export function autoGridFor(count: number): { cols: number; rows: number } {
+  if (count <= 4) return { cols: 2, rows: 2 };
+  if (count <= 6) return { cols: 3, rows: 2 };
+  if (count <= 9) return { cols: 3, rows: 3 };
+  return { cols: 4, rows: 3 };
+}
+
+/**
+ * Page-zoom factor that fits content (`contentW`×`contentH`) entirely inside a
+ * viewport (`width`×`height`) without cropping and without changing its aspect
+ * ratio: the dimension that hits the edge first wins (contain).
+ */
+export function fitScale(contentW: number, contentH: number, width: number, height: number): number {
+  if (!(contentW > 0 && contentH > 0 && width > 0 && height > 0)) return 1;
+  return Math.min(width / contentW, height / contentH);
+}
+
 /** Keep a rect inside the window content area. */
 export function clampRect(rect: Rect, area: Rect): Rect {
   const x = Math.max(area.x, Math.min(rect.x, area.x + area.width));

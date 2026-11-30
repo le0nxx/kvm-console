@@ -32,7 +32,7 @@ import {
   matchShortcut,
   type ShortcutDef,
 } from './shortcuts';
-import { clampRect, gridRects } from './layout';
+import { autoGridFor, clampRect, gridRects } from './layout';
 import { startMockBmc, type MockBmc } from './mock';
 import { hostCount, localSubnets, scanSubnet } from './scanner';
 import { ensureDellLicense, installLicenseFile } from './dell-license';
@@ -432,8 +432,7 @@ function syncAutoLayout(): void {
     }
   }
   if (!layoutAuto) return;
-  const next =
-    count <= 4 ? { cols: 2, rows: 2 } : count <= 9 ? { cols: 3, rows: 3 } : { cols: 4, rows: 3 };
+  const next = autoGridFor(count);
   if (next.cols !== layoutSpec.cols || next.rows !== layoutSpec.rows) {
     layoutSpec = next;
   }
@@ -458,7 +457,8 @@ function applyLayout(): void {
       const visible = GRID_VISIBLE.has(session.state) && !session.external;
       session.setVisible(visible, rect);
       session.setGridSelected(visible && index === gridSel);
-      // With the side panel open we keep the existing zoom and simply clip.
+      // Whole console scaled to fit the pane (never cropped). With the side
+      // panel open we keep the existing zoom and simply clip.
       if (visible && !toolsOpen) session.scheduleFit(rect);
     });
     return;

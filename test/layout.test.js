@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { gridRects, clampRect } = require('../dist/main/layout.js');
+const { gridRects, clampRect, autoGridFor, fitScale } = require('../dist/main/layout.js');
 
 test('3x3 grid fills the area without overlaps', () => {
   const area = { x: 10, y: 60, width: 1600, height: 900 };
@@ -49,6 +49,29 @@ test('3x2 grid has 6 cells and stays inside the area', () => {
 test('grid works for a 1x1 layout', () => {
   const rects = gridRects({ x: 0, y: 0, width: 800, height: 600 }, { cols: 1, rows: 1, gap: 8, inset: 2 });
   assert.deepEqual(rects, [{ x: 2, y: 2, width: 796, height: 596 }]);
+});
+
+test('autoGridFor maps pane count to the matching grid', () => {
+  assert.deepEqual(autoGridFor(0), { cols: 2, rows: 2 });
+  assert.deepEqual(autoGridFor(2), { cols: 2, rows: 2 });
+  assert.deepEqual(autoGridFor(4), { cols: 2, rows: 2 });
+  assert.deepEqual(autoGridFor(5), { cols: 3, rows: 2 });
+  assert.deepEqual(autoGridFor(6), { cols: 3, rows: 2 });
+  assert.deepEqual(autoGridFor(7), { cols: 3, rows: 3 });
+  assert.deepEqual(autoGridFor(9), { cols: 3, rows: 3 });
+  assert.deepEqual(autoGridFor(10), { cols: 4, rows: 3 });
+  assert.deepEqual(autoGridFor(12), { cols: 4, rows: 3 });
+});
+
+test('fitScale fits the whole picture without cropping (contain)', () => {
+  // 16:9 console in a narrower 520×376 pane: width hits the edge first.
+  assert.ok(Math.abs(fitScale(1920, 1080, 520, 376) - 520 / 1920) < 1e-9);
+  // Square console in a wide pane: height hits the edge first.
+  assert.equal(fitScale(1000, 1000, 800, 400), 0.4);
+  // Matching aspect ratios fit exactly.
+  assert.equal(fitScale(1280, 720, 640, 360), 0.5);
+  // Degenerate sizes fall back to 1 instead of dividing by zero.
+  assert.equal(fitScale(0, 1080, 520, 376), 1);
 });
 
 test('clampRect keeps tiles inside the window', () => {
