@@ -49,6 +49,16 @@ export function sessionForWebContents(id: number): KvmSession | undefined {
   return sessionsByWebContents.get(id);
 }
 
+/** Console privileges and tab storage a vendor viewer expects from its popup. */
+export interface ViewerSeed {
+  priv: number;
+  kvm: number;
+  vmedia: number;
+  storage: Record<string, string>;
+  /** OEM switches the viewer reads from `window.opener.CONSTANTS`. */
+  flags: Record<string, unknown>;
+}
+
 /** Resolves true when a TCP port accepts a connection within `timeoutMs`. */
 function tcpOpen(host: string, port: number, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -211,6 +221,9 @@ export class KvmSession {
   private consoleWin?: BrowserWindow;
   private viewer?: WebContentsView;
   private viewerActive = false;
+  private viewerReady = false;
+  /** Privileges + sessionStorage the firmware's viewer inherits from a popup opener. */
+  private viewerSeed?: ViewerSeed;
   private crashCount = 0;
   private vncActive = false;
   private vncUrl?: string;
@@ -253,6 +266,10 @@ export class KvmSession {
         nodeIntegration: false,
         backgroundThrottling: false,
         spellcheck: false,
+        // BMC pages raise blocking alert()s (e.g. AMI's "default password"
+        // nag) right after login; a modal from a view-child webContents never
+        // paints, it only freezes the page and every script we run in it.
+        disableDialogs: true,
       },
     });
     try {
@@ -442,6 +459,10 @@ export class KvmSession {
         }
         this.hooks.onUpdate(this);
       });
+    });
+
+    wc.on('did-finish-load', () => {
+      void this.patchPopupBridge();
     });
 
     wc.on('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
@@ -709,6 +730,13 @@ export class KvmSession {
     } finally {
       this.running = false;
     }
+  }
+
+  /** The view that currently shows the console (vendor popup embedded, or the page itself). */
+  private activeContents(): Electron.WebContents {
+    return this.viewerActive && this.viewer && !this.viewer.webContents.isDestroyed()
+      ? this.viewer.webContents
+      : this.view.webContents;
   }
 
   private framesInPage(): Electron.WebFrameMain[] {
@@ -1293,6 +1321,20 @@ export class KvmSession {
     // entry across several iframes, and serial probing multiplied the wait.
     const deadline = Date.now() + 20000;
     while (Date.now() < deadline) {
+      if (DEBUG_TRACE) {
+        const page = await this.frameExec<Record<string, unknown>>(
+          this.view.webContents.mainFrame,
+          `(() => ({
+            href: location.href,
+            title: document.title,
+            quick: Boolean(document.getElementById('id_ql_kvm') || document.getElementById('h5kvm')),
+            pw: document.querySelectorAll('input[type=password]').length,
+            text: (document.body && document.body.innerText || '').slice(0, 200)
+          }))()`,
+          3000,
+        );
+        debugSession({ event: 'open-kvm-probe', id: this.id, page });
+      }
       const started = await Promise.all(
         this.framesInPage().map((frame) => this.frameExec<ClickResult>(frame, startConsoleScript(), 4000)),
       );
@@ -1348,10 +1390,37 @@ export class KvmSession {
     }, 2000);
   }
 
+  /** The console runs in the embedded viewer view: wait for its KVM surface. */
+  private async waitForViewerFrame(): Promise<void> {
+    const viewer = this.viewer;
+    if (!viewer || viewer.webContents.isDestroyed()) {
+      this.setState('manual', '内嵌控制台视图不可用，可重新打开');
+      return;
+    }
+    for (let i = 0; i < 40; i++) {
+      if (this.disposed || !this.viewerActive) return;
+      const probe = await this.frameExec<FrameProbe>(viewer.webContents.mainFrame, frameProbeScript(), 4000);
+      if (probe?.ok) {
+        this.canvas = { w: Number(probe.w), h: Number(probe.h) };
+        this.viewerReady = true;
+        this.setState('ready', `HTML5 控制台（内嵌） ${probe.w}×${probe.h}`);
+        const rect = this.lastRect ?? this.lastBounds;
+        if (rect) this.scheduleFit(rect, true);
+        return;
+      }
+      await sleep(600);
+    }
+    this.setState('manual', '内嵌控制台未渲染出画面，可重新打开');
+  }
+
   private async waitForFrame(): Promise<void> {
     if (this.external) {
       // Console runs in its own window (e.g. AMI MegaRAC viewer.html).
       this.setState('ready', 'HTML5 控制台已在新窗口打开');
+      return;
+    }
+    if (this.viewerActive) {
+      await this.waitForViewerFrame();
       return;
     }
     for (let i = 0; i < 45; i++) {
@@ -1550,11 +1619,73 @@ export class KvmSession {
     }
   }
 
+  /**
+   * Contain-fit the embedded viewer's canvas: the whole framebuffer stays
+   * visible at the largest size that fits the pane, aspect ratio untouched.
+   */
+  private async fitViewer(wc: Electron.WebContents): Promise<void> {
+    try {
+      wc.setZoomFactor(1);
+    } catch {
+      return;
+    }
+    await sleep(30);
+    const code = `(() => {
+      const c = document.querySelector('canvas');
+      if (!c) return null;
+      const style = document.getElementById('__kvm_viewer_fit');
+      if (style) style.remove();
+      c.style.position = '';
+      c.style.left = '';
+      c.style.top = '';
+      c.style.width = '';
+      c.style.height = '';
+      c.style.maxWidth = '';
+      c.style.maxHeight = '';
+      c.style.margin = '';
+      c.style.transform = '';
+      const r = c.getBoundingClientRect();
+      const nw = Math.round(r.width) || c.width;
+      const nh = Math.round(r.height) || c.height;
+      const status = document.querySelector('.statusbar, .h5-statusbar');
+      const bottom = status ? Math.round(status.getBoundingClientRect().height) : 0;
+      const availW = Math.max(0, window.innerWidth);
+      const availH = Math.max(0, window.innerHeight - Math.max(0, Math.round(r.top)) - bottom);
+      if (!nw || !nh || !availW || !availH) return null;
+      const k = Math.min(availW / nw, availH / nh);
+      const w = Math.max(1, Math.floor(nw * k));
+      const h = Math.max(1, Math.floor(nh * k));
+      const head = document.head || document.documentElement;
+      const sheet = document.createElement('style');
+      sheet.id = '__kvm_viewer_fit';
+      sheet.textContent = 'html,body{overflow:hidden !important;}';
+      head.appendChild(sheet);
+      // Scale without touching layout: the firmware positions the canvas
+      // inside its own containers, so shrinking its box leaves gaps.
+      const dx = Math.round((availW - w) / 2 - r.left);
+      c.style.transformOrigin = 'top left';
+      c.style.transform = 'translate(' + dx + 'px, 0px) scale(' + k + ')';
+      return { nw, nh, w, h, k, dx, left: Math.round(r.left) };
+    })()`;
+    const res = await Promise.race([
+      wc.executeJavaScript(code, true).catch(() => null),
+      sleep(3000).then(() => null),
+    ]) as { nw: number; nh: number; w: number; h: number; k: number; dx: number } | null;
+    if (res) debugSession({ event: 'fit-viewer', id: this.id, ...res });
+  }
+
   private async applyFit(rect: Rect): Promise<void> {
     if (this.disposed || this.vncActive) return;
     if (rect.width < 120 || rect.height < 80) return;
-    const wc = this.view.webContents;
+    const wc = this.activeContents();
     if (wc.isDestroyed()) return;
+    // Vendor viewer: scale its framebuffer with CSS instead of page zoom. Page
+    // zoom re-lays out the whole firmware UI, which pushes its toolbar and
+    // status bar out of the pane and leaves scrollbars over the console.
+    if (this.viewerActive) {
+      await this.fitViewer(wc);
+      return;
+    }
 
     try {
       wc.setZoomFactor(1);
@@ -1563,7 +1694,18 @@ export class KvmSession {
     }
     await sleep(40);
 
-    const info = await this.run<{
+    const exec = async <T>(code: string, timeoutMs = 3000): Promise<T | null> => {
+      try {
+        return await Promise.race<T | null>([
+          wc.executeJavaScript(code, true) as Promise<T>,
+          sleep(timeoutMs).then(() => null),
+        ]);
+      } catch {
+        return null;
+      }
+    };
+
+    const info = await exec<{
       cw: number;
       ch: number;
       top: number;
@@ -1598,7 +1740,6 @@ export class KvmSession {
           sh: Math.max(de ? de.scrollHeight : 0, b ? b.scrollHeight : 0)
         };
       })()`,
-      3000,
     );
     if (!info) return;
 
@@ -1618,7 +1759,7 @@ export class KvmSession {
       /* ignore */
     }
     await sleep(40);
-    await this.run(
+    await exec(
       `(() => {
         const c = document.querySelector('canvas');
         if (c) c.scrollIntoView({ block: 'center', inline: 'center' });
@@ -1640,6 +1781,99 @@ export class KvmSession {
   }
 
   /** Grid keyboard selection highlight, injected above the unmodified vendor page. */
+  /**
+   * Reload the page the pane is showing: the vendor web UI, an embedded
+   * console viewer, or the console page itself. Stays logged in.
+   */
+  async reloadView(): Promise<boolean> {
+    if (this.disposed) return false;
+    if (this.viewerActive) {
+      // The firmware refuses a plain reload ("H5Viewer window is reloaded.
+      // Kindly relaunch H5Viewer"), so drop the view and open it again from
+      // the still-logged-in dashboard.
+      this.dropViewer();
+      this.setState('kvm', '正在重新打开控制台');
+      // The BMC still counts the closed socket as a viewer for a while and
+      // refuses a second one, so wait for the slot before launching again.
+      await this.waitForViewerSlot();
+      // The dashboard remembers the popup it thinks it still owns; clear it so
+      // the quick launch runs instead of just warning that one is open.
+      await this.run(
+        `(() => {
+          try {
+            window.kvmWindow = undefined;
+            localStorage.removeItem('kvmLastTime');
+          } catch (e) {}
+          return true;
+        })()`,
+        1500,
+      );
+      const opened = await this.openKvm();
+      if (opened && this.viewerActive) {
+        await this.waitForFrame();
+        debugSession({ event: 'reload-viewer', id: this.id, mode: 'relaunch', state: this.state });
+        return true;
+      }
+      // The dashboard entry is stale or the slot stayed busy: reconnect.
+      debugSession({ event: 'reload-viewer', id: this.id, mode: 'restart', opened });
+      await this.start();
+      return this.state === 'ready';
+    }
+    const target = this.webOpen && this.webView ? this.webView.webContents : this.view.webContents;
+    if (!target || target.isDestroyed()) return false;
+    try {
+      target.reload();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Wait until the BMC reports no other viewer for this web session. */
+  private async waitForViewerSlot(timeoutMs = 15000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline && !this.disposed) {
+      const count = await this.run<number>(
+        `fetch('/api/settings/services', { credentials: 'include' })
+          .then((r) => (r.ok ? r.json() : []))
+          .then((list) => {
+            const kvm = (Array.isArray(list) ? list : []).find((s) => s && s.service_name === 'kvm');
+            return kvm && typeof kvm.viewer_count === 'number' ? kvm.viewer_count : 0;
+          })
+          .catch(() => 0)`,
+        2500,
+      ).catch(() => 0);
+      debugSession({ event: 'viewer-slot', id: this.id, count });
+      if (count === 0) return;
+      await sleep(1000);
+    }
+  }
+
+  /** Tear down the embedded viewer so the next open starts clean. */
+  private dropViewer(): void {
+    this.viewerActive = false;
+    this.viewerReady = false;
+    this.viewerSeed = undefined;
+    const viewer = this.viewer;
+    this.viewer = undefined;
+    if (!viewer) return;
+    try {
+      sessionsByWebContents.delete(viewer.webContents.id);
+    } catch {
+      /* ignore */
+    }
+    try {
+      this.win.contentView.removeChildView(viewer);
+    } catch {
+      /* ignore */
+    }
+    try {
+      viewer.webContents.close();
+    } catch {
+      /* ignore */
+    }
+  }
+
   /** The vendor's popup was captured by `patchPopupBridge`; embed it in the tile. */
   async embedViewer(rawUrl: string): Promise<void> {
     if (this.disposed) return;
@@ -1650,21 +1884,50 @@ export class KvmSession {
     } catch {
       return;
     }
-    const globals = await this.run<{ priv?: number; kvm?: number; vmedia?: number }>(
-      `(() => ({
-        priv: (window.app && window.app.privilege_id) || window.privilege_id,
-        kvm: window.kvm_access,
-        vmedia: window.vmedia_access
-      }))()`,
+    // A popup inherits the opener's sessionStorage (username, privilege, KVM
+    // access, CSRF token); a view we create ourselves starts empty and the
+    // firmware then reports "HTML5 KVM isn't available". Snapshot it here.
+    const seed = await this.run<{
+      priv?: number;
+      kvm?: number;
+      vmedia?: number;
+      storage?: Record<string, string>;
+      flags?: Record<string, unknown>;
+    }>(
+      `(() => {
+        const storage = {};
+        try {
+          for (let i = 0; i < sessionStorage.length; i++) {
+            const key = sessionStorage.key(i);
+            if (key) storage[key] = sessionStorage.getItem(key) || '';
+          }
+        } catch (e) { /* storage can be blocked */ }
+        const flags = {};
+        for (const key of ['KVM_SESS_RECON_FLG', 'CD_SERVER_APP_FLAG', 'VMEDIA_MAX_COUNT_FLAG', 'HOST_CURSOR_ENABLED_FLAG']) {
+          flags[key] = Boolean(window.CONSTANTS && window.CONSTANTS[key]);
+        }
+        return {
+          priv: (window.app && window.app.privilege_id) || window.privilege_id,
+          kvm: window.kvm_access,
+          vmedia: window.vmedia_access,
+          storage,
+          flags
+        };
+      })()`,
       2500,
     ).catch(() => null);
-    const priv = Number(globals?.priv) || 2;
-    const kvm = globals?.kvm == null ? 1 : Number(globals.kvm);
-    const vmedia = globals?.vmedia == null ? 0 : Number(globals.vmedia);
+    const priv = Number(seed?.priv) || 2;
+    const kvm = seed?.kvm == null ? 1 : Number(seed.kvm);
+    const vmedia = seed?.vmedia == null ? 0 : Number(seed.vmedia);
+    this.viewerSeed = { priv, kvm, vmedia, storage: seed?.storage ?? {}, flags: seed?.flags ?? {} };
     const viewer = this.ensureViewerView(priv, kvm, vmedia);
     this.viewerActive = true;
     try {
-      viewer.setBounds(this.lastBounds ?? this.hiddenBounds ?? { x: 0, y: 0, width: 1, height: 1 });
+      // The firmware lays the console out for a desktop window and misbehaves
+      // when it boots into a tiny pane, so start it at a full-window size and
+      // let the grid shrink it once the console surface is up.
+      const desktop = { x: 0, y: 0, width: 1440, height: 900 };
+      viewer.setBounds(this.viewerReady ? (this.lastBounds ?? desktop) : desktop);
       viewer.setVisible(true);
     } catch {
       /* ignore */
@@ -1676,6 +1939,11 @@ export class KvmSession {
     } catch {
       /* load failures surface through did-fail-load */
     }
+  }
+
+  /** Seed handed to the embedded viewer's preload through a synchronous IPC. */
+  viewerSeedFor(): ViewerSeed | null {
+    return this.viewerSeed ?? null;
   }
 
   private ensureViewerView(priv: number, kvm: number, vmedia: number): WebContentsView {
@@ -1698,6 +1966,15 @@ export class KvmSession {
       /* ignore */
     }
     viewer.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    if (DEBUG_CONSOLE) {
+      viewer.webContents.on('console-message', (event: Electron.Event & { message?: string }) => {
+        const text = event?.message;
+        if (typeof text === 'string') debugSession({ event: 'viewer-console', id: this.id, text: text.slice(0, 400) });
+      });
+      viewer.webContents.on('did-fail-load', (_e, code, desc, url) => {
+        debugSession({ event: 'viewer-fail', id: this.id, code, desc, url: String(url).slice(0, 120) });
+      });
+    }
     sessionsByWebContents.set(viewer.webContents.id, this);
     this.win.contentView.addChildView(viewer);
     this.viewer = viewer;
@@ -2265,6 +2542,7 @@ export class KvmSession {
           sandbox: false,
           nodeIntegration: false,
           backgroundThrottling: false,
+          disableDialogs: true,
         },
       });
       try {
@@ -2583,7 +2861,8 @@ export class KvmSession {
   async capture(): Promise<Buffer | null> {
     if (this.disposed) return null;
     try {
-      const img = await this.view.webContents.capturePage();
+      const wc = this.viewerActive && this.viewer ? this.viewer.webContents : this.view.webContents;
+      const img = await wc.capturePage();
       return img.isEmpty() ? null : img.toPNG();
     } catch {
       return null;

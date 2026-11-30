@@ -37,6 +37,7 @@ const api = {
   },
   passwordFor: (host: string, port?: number) => ipcRenderer.invoke('device:password', { host, port }),
   toggleWeb: (id: string) => ipcRenderer.invoke('session:web', id),
+  reloadView: (id: string) => ipcRenderer.invoke('session:reloadView', id),
   showWeb: (id: string) => ipcRenderer.invoke('session:showWeb', id),
   focusKvm: (id: string) => ipcRenderer.invoke('session:kvm', id),
   shortcutsGet: () => ipcRenderer.invoke('shortcuts:get'),

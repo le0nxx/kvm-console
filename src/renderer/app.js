@@ -469,6 +469,7 @@ function tileShell(s, i) {
           <button class="btn tiny" data-act="focus" data-id="${esc(s.id)}">打开</button>
           <button class="btn tiny license hidden" data-act="license" data-id="${esc(s.id)}">导入许可</button>
           <button class="btn tiny web" data-act="web" data-id="${esc(s.id)}">${s.webOpen ? 'KVM' : 'Web'}</button>
+          <button class="btn tiny reload" data-act="reload" data-id="${esc(s.id)}" title="刷新当前页面（保持登录）">刷新</button>
           <button class="btn tiny console hidden" data-act="console" data-id="${esc(s.id)}">显示控制台</button>
         </div>
       </div>
@@ -1320,6 +1321,11 @@ function bindTopbar() {
     });
   }
   el('btn-reconnect-all').addEventListener('click', () => openDock('reconnect'));
+  el('btn-reload').addEventListener('click', () => {
+    const list = sessions();
+    const id = (state.mode === 'focus' && state.focusId) || list[0]?.id;
+    if (id) api.reloadView(id);
+  });
   el('btn-empty-connect').addEventListener('click', () => openSide('connect'));
   el('btn-landing-scan').addEventListener('click', () => openSide('scan'));
 
@@ -1431,6 +1437,7 @@ function bindTopbar() {
       api.toggleWeb(btn.dataset.id);
     }
     if (btn.dataset.act === 'console') api.focusConsole(btn.dataset.id);
+    if (btn.dataset.act === 'reload') api.reloadView(btn.dataset.id);
   });
 
   el('landing-recent').addEventListener('click', (e) => {

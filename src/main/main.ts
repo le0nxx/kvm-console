@@ -1113,6 +1113,14 @@ function registerIpc(): void {
     return true;
   });
 
+  ipcMain.handle('session:reloadView', async (_e, id: string) => {
+    const session = manager.get(id);
+    if (!session) return false;
+    const ok = await session.reloadView();
+    schedulePush();
+    return ok;
+  });
+
   ipcMain.handle('session:showWeb', (_e, id: string) => {
     const session = manager.get(id);
     if (!session) return false;
@@ -1212,6 +1220,12 @@ function registerIpc(): void {
 
   ipcMain.on('session:openViewer', (event, url: string) => {
     void sessionForWebContents(event.sender.id)?.embedViewer(String(url || ''));
+  });
+
+  // The embedded viewer's preload needs the vendor privileges and tab storage
+  // before the firmware app boots, so it asks synchronously at preload time.
+  ipcMain.on('session:viewerSeed', (event) => {
+    event.returnValue = sessionForWebContents(event.sender.id)?.viewerSeedFor() ?? null;
   });
 
   /* ------------------------------------------------------------- scanner */
@@ -1712,6 +1726,13 @@ async function main(): Promise<void> {
 
   electronSession.fromPartition('persist:kvm').setCertificateVerifyProc((_req, callback) => {
     callback(0);
+  });
+  // BMCs ship self-signed certificates. The partition-level verifier above
+  // covers page loads, but WebSocket/console TLS (and any other session) goes
+  // through this handler; without it the KVM socket dies with 1006.
+  app.on('certificate-error', (event, _wc, _url, _error, _cert, callback) => {
+    event.preventDefault();
+    callback(true);
   });
   electronSession.fromPartition('persist:kvm').setPermissionRequestHandler((_wc, permission, callback) => {
     callback(permission === 'clipboard-read' || permission === 'clipboard-sanitized-write');
