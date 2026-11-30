@@ -379,7 +379,25 @@ export class KvmSession {
     wc.session.on('will-download', this.downloadHandler);
 
     // Vendor popups are adopted in-place where possible.
-    wc.setWindowOpenHandler(({ url }) => {
+    wc.setWindowOpenHandler(({ url, frameName }) => {
+      // AMI MegaRAC (AMI/Inspur/white-label BMCs) opens the HTML5 viewer with
+      // window.open('viewer.html', 'H5Viewer') and then sets privilege globals
+      // on the returned window. It must be a real popup; loading it in place
+      // loses the opener and it redirects away. Allow it and track the window.
+      const sameOrigin = (() => {
+        try {
+          return new URL(url || '', this.baseUrl()).host === new URL(this.baseUrl()).host;
+        } catch {
+          return false;
+        }
+      })();
+      if (sameOrigin && (frameName === 'H5Viewer' || /\/viewer\.html(?:[?#]|$)/i.test(url || ''))) {
+        this.setState('kvm', '正在打开 HTML5 控制台窗口');
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: { autoHideMenuBar: true, backgroundColor: '#05070b' },
+        };
+      }
       if (!url || url === 'about:blank') return { action: 'deny' };
       if (/\/restgui\//i.test(url) && !/\/restgui\/(js|css|images?)\//i.test(url)) {
         this.dellPopup = url;
@@ -393,6 +411,28 @@ export class KvmSession {
         }, 50);
       }
       return { action: 'deny' };
+    });
+
+    // The allowed AMI H5Viewer popup becomes this session's external console.
+    wc.on('did-create-window', (child, details) => {
+      const childUrl = details?.url || '';
+      if (details?.frameName !== 'H5Viewer' && !/\/viewer\.html(?:[?#]|$)/i.test(childUrl)) return;
+      this.consoleWin = child;
+      try {
+        child.setMenuBarVisibility(false);
+        child.webContents.setAudioMuted(true);
+      } catch {
+        /* ignore */
+      }
+      this.setState('ready', 'HTML5 控制台已在新窗口打开');
+      this.hooks.onUpdate(this);
+      child.on('closed', () => {
+        if (this.consoleWin === child) this.consoleWin = undefined;
+        if (!this.disposed && this.state === 'ready') {
+          this.setState('manual', '控制台窗口已关闭，可重新打开');
+        }
+        this.hooks.onUpdate(this);
+      });
     });
 
     wc.on('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
@@ -647,7 +687,8 @@ export class KvmSession {
       this.setState('kvm', '正在进入 KVM');
       const opened = await this.openKvm();
       if (this.external) {
-        // iDRAC console lives in its own window; the dashboard has no canvas.
+        // Vendor console lives in its own window; the dashboard has no canvas.
+        this.setState('ready', 'HTML5 控制台已在新窗口打开');
         this.startHealth();
         return;
       }
@@ -1298,7 +1339,17 @@ export class KvmSession {
   }
 
   private async waitForFrame(): Promise<void> {
+    if (this.external) {
+      // Console runs in its own window (e.g. AMI MegaRAC viewer.html).
+      this.setState('ready', 'HTML5 控制台已在新窗口打开');
+      return;
+    }
     for (let i = 0; i < 45; i++) {
+      // The vendor may have opened its console popup while we were waiting.
+      if (this.external) {
+        this.setState('ready', 'HTML5 控制台已在新窗口打开');
+        return;
+      }
       // framesInPage() already includes the top frame, so probe each once, in parallel.
       const probes = await Promise.all(
         this.framesInPage().map((f) => this.frameExec<FrameProbe>(f, frameProbeScript(), 4000)),

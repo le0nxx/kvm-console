@@ -122,6 +122,15 @@ export function launchKvmScript(): string {
       return all[0] || null;
     };
 
+    // AMI MegaRAC dashboards expose a quick-launch KVM button with a fixed id
+    // and no readable text; click it directly before text matching.
+    const quick = document.getElementById('id_ql_kvm') || document.getElementById('h5kvm');
+    if (quick && __vis(quick) && !off(quick)) {
+      quick.click();
+      await __sleep(600);
+      return { ok: true, label: 'KVM', viaMenu: false, url: location.href };
+    }
+
     let el = pick(/^start\\s+(the\\s+)?virtual\\s+console$/i) || pick(KVM);
     let viaMenu = false;
     if (!el) {
