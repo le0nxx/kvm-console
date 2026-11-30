@@ -34,6 +34,18 @@ test('4x3 grid has 12 cells and keeps the 8px gutter', () => {
   assert.equal(second.x - (first.x + first.width), 8 + 4);
 });
 
+test('3x2 grid has 6 cells and stays inside the area', () => {
+  const area = { x: 0, y: 0, width: 1920, height: 1080 };
+  const rects = gridRects(area, { cols: 3, rows: 2, gap: 8, inset: 2 });
+  assert.equal(rects.length, 6);
+  for (const r of rects) {
+    assert.ok(r.width > 0 && r.height > 0);
+    assert.ok(r.x >= area.x && r.y >= area.y);
+    assert.ok(r.x + r.width <= area.x + area.width);
+    assert.ok(r.y + r.height <= area.y + area.height);
+  }
+});
+
 test('grid works for a 1x1 layout', () => {
   const rects = gridRects({ x: 0, y: 0, width: 800, height: 600 }, { cols: 1, rows: 1, gap: 8, inset: 2 });
   assert.deepEqual(rects, [{ x: 2, y: 2, width: 796, height: 596 }]);
