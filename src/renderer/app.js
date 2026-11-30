@@ -444,6 +444,13 @@ function renderTabs() {
 }
 
 /* ----------------------------------------------------------------- tiles */
+const TILE_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>';
+
+function emptyTile() {
+  return `<div class="tile empty"><div class="tile-placeholder">${TILE_ICON}<span>${esc(t('空位'))}</span></div></div>`;
+}
+
 function tileShell(s, i) {
   return `
     <div class="tile" data-state="${s.state}" data-id="${esc(s.id)}">
@@ -454,6 +461,7 @@ function tileShell(s, i) {
           <span class="dot ${s.state}"></span>
         </div>
         <div class="host"></div>
+        <div class="tile-art" aria-hidden="true">${TILE_ICON}</div>
         <div class="state"></div>
         <div class="actions">
           <button class="btn tiny" data-act="reconnect" data-id="${esc(s.id)}">重连</button>
@@ -505,7 +513,7 @@ function renderTiles() {
     let html = '';
     for (let i = 0; i < cells; i++) {
       const s = list[i];
-      html += s ? tileShell(s, i) : '<div class="tile empty"></div>';
+      html += s ? tileShell(s, i) : emptyTile();
     }
     container.innerHTML = html;
   }

@@ -156,6 +156,22 @@ kbd {
 .tile-face .elapsed { color: var(--muted-2); font: 10px/1 "DejaVu Sans Mono", monospace; }
 .tile-face .actions { display: flex; gap: 6px; margin-top: 6px; }
 
+/* Placeholder shown while a pane is not showing a live console yet. */
+.tile-art {
+  flex: 1; display: grid; place-items: center; min-height: 0;
+  color: var(--muted); opacity: .32;
+}
+.tile-art svg { width: 46px; height: 46px; }
+
+/* Placeholder for an unused grid cell. */
+.tile-placeholder {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px; color: var(--muted); opacity: .7; pointer-events: none;
+}
+.tile-placeholder svg { width: 34px; height: 34px; opacity: .85; }
+.tile-placeholder span { font-size: 12px; }
+
 .spinner {
   width: 14px; height: 14px; border-radius: 50%;
   border: 2px solid #23344d; border-top-color: #4c8dff;
@@ -163,7 +179,7 @@ kbd {
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.empty { position: absolute; inset: 0; display: grid; place-items: center; }
+#empty { position: absolute; inset: 0; display: grid; place-items: center; }
 .empty-card {
   text-align: center; padding: 34px 40px; border: 1px dashed #22314a;
   border-radius: 12px; background: rgba(10, 16, 27, .7);
@@ -506,6 +522,8 @@ html[data-theme="light"] .tile-face .name { color: #1d2735; }
 html[data-theme="light"] .tile-face .host { color: #7e8da3; }
 html[data-theme="light"] .tile-face .state { color: #5a6a80; }
 html[data-theme="light"] .tile-face .idx { color: #5d6c80; border-color: #d6dee9; }
+html[data-theme="light"] .tile.empty { border-color: #c9d3e0; }
+html[data-theme="light"] .tile-art { color: #8b99ad; }
 html[data-theme="light"] #strip { background: #fbfcfe; border-top-color: var(--line); }
 html[data-theme="light"] .chip { background: #fff; border-color: var(--line); }
 html[data-theme="light"] .chip:hover { border-color: #9cb0c9; }
