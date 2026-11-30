@@ -1,4 +1,4 @@
-import { ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer } from 'electron';
 
 // Remote BMC pages have their own keyboard handlers; capture configured app
 // shortcuts before the page sees them, regardless of which console has focus.
@@ -27,3 +27,9 @@ window.addEventListener(
   },
   true,
 );
+
+// Lets vendor pages hand their popup console URL to the host so it can be
+// embedded in the tile instead of a separate window (AMI MegaRAC viewer.html).
+contextBridge.exposeInMainWorld('__kvmHost', {
+  embedViewer: (url: string) => ipcRenderer.send('session:openViewer', url),
+});

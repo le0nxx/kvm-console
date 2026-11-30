@@ -43,6 +43,12 @@ export function setFrameBackdrop(color: string): void {
   frameBackdrop = color;
 }
 
+/** Map a page's webContents back to its session (for popup-embed IPC). */
+const sessionsByWebContents = new Map<number, KvmSession>();
+export function sessionForWebContents(id: number): KvmSession | undefined {
+  return sessionsByWebContents.get(id);
+}
+
 /** Resolves true when a TCP port accepts a connection within `timeoutMs`. */
 function tcpOpen(host: string, port: number, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -203,6 +209,8 @@ export class KvmSession {
   private limitRetried = false;
   private jnlpRecovered = false;
   private consoleWin?: BrowserWindow;
+  private viewer?: WebContentsView;
+  private viewerActive = false;
   private crashCount = 0;
   private vncActive = false;
   private vncUrl?: string;
@@ -254,6 +262,7 @@ export class KvmSession {
       /* older electron */
     }
     win.contentView.addChildView(this.view);
+    sessionsByWebContents.set(this.view.webContents.id, this);
     this.setVisible(false);
     this.wireTransientHandlers();
   }
@@ -528,6 +537,7 @@ export class KvmSession {
       wc.loadURL(url).catch((err: Error) => done(err));
     });
     await this.decorateFrame();
+    await this.patchPopupBridge();
   }
 
   private setState(state: SessionState, detail = ''): void {
@@ -1630,6 +1640,103 @@ export class KvmSession {
   }
 
   /** Grid keyboard selection highlight, injected above the unmodified vendor page. */
+  /** The vendor's popup was captured by `patchPopupBridge`; embed it in the tile. */
+  async embedViewer(rawUrl: string): Promise<void> {
+    if (this.disposed) return;
+    let target: URL;
+    try {
+      target = new URL(rawUrl, this.baseUrl());
+      if (target.host !== new URL(this.baseUrl()).host) return;
+    } catch {
+      return;
+    }
+    const globals = await this.run<{ priv?: number; kvm?: number; vmedia?: number }>(
+      `(() => ({
+        priv: (window.app && window.app.privilege_id) || window.privilege_id,
+        kvm: window.kvm_access,
+        vmedia: window.vmedia_access
+      }))()`,
+      2500,
+    ).catch(() => null);
+    const priv = Number(globals?.priv) || 2;
+    const kvm = globals?.kvm == null ? 1 : Number(globals.kvm);
+    const vmedia = globals?.vmedia == null ? 0 : Number(globals.vmedia);
+    const viewer = this.ensureViewerView(priv, kvm, vmedia);
+    this.viewerActive = true;
+    try {
+      viewer.setBounds(this.lastBounds ?? this.hiddenBounds ?? { x: 0, y: 0, width: 1, height: 1 });
+      viewer.setVisible(true);
+    } catch {
+      /* ignore */
+    }
+    this.setState('ready', 'HTML5 控制台（内嵌）');
+    this.hooks.onUpdate(this);
+    try {
+      await viewer.webContents.loadURL(target.toString());
+    } catch {
+      /* load failures surface through did-fail-load */
+    }
+  }
+
+  private ensureViewerView(priv: number, kvm: number, vmedia: number): WebContentsView {
+    if (this.viewer && !this.viewer.webContents.isDestroyed()) return this.viewer;
+    const viewer = new WebContentsView({
+      webPreferences: {
+        partition: 'persist:kvm',
+        preload: path.join(__dirname, '../preload/viewer.js'),
+        additionalArguments: [`--kvm-priv=${priv}`, `--kvm-kvm=${kvm}`, `--kvm-vmedia=${vmedia}`],
+        contextIsolation: false,
+        nodeIntegration: false,
+        sandbox: false,
+        backgroundThrottling: false,
+      },
+    });
+    try {
+      viewer.setBackgroundColor('#05070b');
+      viewer.webContents.setAudioMuted(true);
+    } catch {
+      /* ignore */
+    }
+    viewer.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    sessionsByWebContents.set(viewer.webContents.id, this);
+    this.win.contentView.addChildView(viewer);
+    this.viewer = viewer;
+    return viewer;
+  }
+
+  /**
+   * Replace `window.open` so the firmware's popup console is handed to the host
+   * and the caller still receives a usable stand-in window (it calls moveTo and
+   * writes privilege globals straight after opening).
+   */
+  private async patchPopupBridge(): Promise<void> {
+    const wc = this.view.webContents;
+    if (wc.isDestroyed()) return;
+    await wc
+      .executeJavaScript(
+        `(() => {
+          if (window.__kvmPatchedOpen) return true;
+          window.__kvmPatchedOpen = true;
+          const real = window.open.bind(window);
+          window.open = function (url, name, features) {
+            try {
+              const abs = new URL(String(url || ''), location.href).href;
+              if ((name === 'H5Viewer' || /[/]viewer[.]html(?:[?#]|$)/i.test(abs)) &&
+                  window.__kvmHost && window.__kvmHost.embedViewer) {
+                window.__kvmHost.embedViewer(abs);
+                return { moveTo: function () {}, resizeTo: function () {}, focus: function () {},
+                         close: function () {}, location: { href: abs } };
+              }
+            } catch (e) { /* fall through to a real window */ }
+            return real(url, name, features);
+          };
+          return true;
+        })()`,
+        true,
+      )
+      .catch(() => undefined);
+  }
+
   /** Update the corner-mask colour on already-loaded pages (theme switch). */
   applyFrameBackdrop(color = frameBackdrop): void {
     for (const v of [this.view, this.webView]) {
@@ -1685,6 +1792,8 @@ export class KvmSession {
       this.webView?.setBounds(visible ? b : hidden);
       this.view.setVisible(visible && active === this.view);
       this.webView?.setVisible(visible && active === this.webView);
+      this.viewer?.setBounds(visible ? b : hidden);
+      this.viewer?.setVisible(visible && this.viewerActive);
     } catch {
       /* view may be gone during teardown */
     }
@@ -2167,6 +2276,7 @@ export class KvmSession {
       } catch {
         /* ignore */
       }
+      sessionsByWebContents.set(this.webView.webContents.id, this);
       void this.loadWebHome();
     }
     return this.webView;
@@ -2506,8 +2616,16 @@ export class KvmSession {
     } catch {
       /* ignore */
     }
-    const views = [this.view, this.webView].filter(Boolean) as WebContentsView[];
+    for (const v of [this.view, this.webView, this.viewer]) {
+      try {
+        if (v) sessionsByWebContents.delete(v.webContents.id);
+      } catch {
+        /* ignore */
+      }
+    }
+    const views = [this.view, this.webView, this.viewer].filter(Boolean) as WebContentsView[];
     this.webView = null;
+    this.viewer = undefined;
     let closed = false;
     const finish = () => {
       if (closed) return;

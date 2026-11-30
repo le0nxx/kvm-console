@@ -33,7 +33,7 @@ import {
   type ShortcutDef,
 } from './shortcuts';
 import { autoGridFor, clampRect, gridRects } from './layout';
-import { setFrameBackdrop } from './session';
+import { sessionForWebContents, setFrameBackdrop } from './session';
 import { startMockBmc, type MockBmc } from './mock';
 import { hostCount, localSubnets, scanSubnet } from './scanner';
 import { ensureDellLicense, installLicenseFile } from './dell-license';
@@ -1208,6 +1208,10 @@ function registerIpc(): void {
     const color = light ? '#f4f6fb' : '#07090f';
     setFrameBackdrop(color);
     for (const session of manager?.order() ?? []) session.applyFrameBackdrop(color);
+  });
+
+  ipcMain.on('session:openViewer', (event, url: string) => {
+    void sessionForWebContents(event.sender.id)?.embedViewer(String(url || ''));
   });
 
   /* ------------------------------------------------------------- scanner */
