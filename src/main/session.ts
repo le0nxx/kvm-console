@@ -1659,8 +1659,8 @@ export class KvmSession {
       c.style.transform = '';
       c.style.transformOrigin = '';
       const head = document.head || document.documentElement;
-      document.documentElement.style.setProperty('background', '#05070b', 'important');
-      if (document.body) document.body.style.setProperty('background', '#05070b', 'important');
+      document.documentElement.style.setProperty('background', '#fff', 'important');
+      if (document.body) document.body.style.setProperty('background', '#fff', 'important');
       let sheet = document.getElementById('__kvm_viewer_fit');
       if (!sheet) {
         sheet = document.createElement('style');
@@ -1668,7 +1668,7 @@ export class KvmSession {
         head.appendChild(sheet);
       }
       sheet.textContent =
-        'html,body{overflow:hidden !important;background:#05070b !important;height:100% !important;}' +
+        'html,body{overflow:hidden !important;background:#fff !important;height:100% !important;}' +
         '::-webkit-scrollbar{display:none !important;width:0 !important;height:0 !important;}';
       // Keep only the canvas: hide every sibling on the path up to <body> and
       // neutralise the containers the firmware sized for its own chrome.
@@ -1685,8 +1685,9 @@ export class KvmSession {
         parent.style.setProperty('padding', '0', 'important');
         parent.style.setProperty('margin', '0', 'important');
         parent.style.setProperty('border', '0', 'important');
-        // Letterbox must not show the firmware's white page behind the video.
-        parent.style.setProperty('background', 'transparent', 'important');
+        // Bare firmware panels behind the video would otherwise paint grey
+        // chrome bands next to the picture; keep the page's plain white.
+        parent.style.setProperty('background', '#fff', 'important');
         parent.style.setProperty('box-shadow', 'none', 'important');
         node = parent;
       }
@@ -1698,8 +1699,10 @@ export class KvmSession {
       const k = Math.min(availW / nw, availH / nh);
       const w = Math.max(1, Math.floor(nw * k));
       const h = Math.max(1, Math.floor(nh * k));
+      // Anchored to the top edge like the other panes: any leftover height
+      // stays below the picture, horizontal leftovers stay as white margins.
       const dx = Math.round((availW - w) / 2 - r.left);
-      const dy = Math.round((availH - h) / 2 - r.top);
+      const dy = Math.round(-r.top);
       c.style.transformOrigin = 'top left';
       c.style.transform = 'translate(' + dx + 'px,' + dy + 'px) scale(' + k + ')';
       return { nw, nh, w, h, k, availW, availH };
