@@ -3,6 +3,7 @@ import RFB from './novnc/core/rfb.js';
 const q = new URLSearchParams(location.search);
 const url = q.get('url');
 const password = q.get('password') || '';
+const backdrop = q.get('bg') || '#fff';
 const hint = document.getElementById('hint');
 const loading = document.getElementById('loading');
 
@@ -25,13 +26,18 @@ if (!url) {
   fail('缺少 VNC 地址');
 } else {
   try {
+    document.documentElement.style.background = backdrop;
+    document.body.style.background = backdrop;
+    const screenEl = document.getElementById('screen');
+    if (screenEl) screenEl.style.background = backdrop;
     const rfb = new RFB(document.getElementById('screen'), url, {
       credentials: { password },
       wsProtocols: ['binary'],
     });
     rfb.scaleViewport = true;
     rfb.resizeSession = false;
-    rfb.background = '#fff';
+    rfb.background = backdrop;
+    window.__rfb = rfb;
     rfb.addEventListener('connect', () => {
       hint.classList.add('hidden');
       loading?.classList.add('hidden');

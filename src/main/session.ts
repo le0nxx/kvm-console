@@ -89,6 +89,9 @@ export const CONSOLE_PICTURE_SCRIPT = `(() => {
     };
   }
   const apply = () => {
+  // Read per pass: the timer closure outlives the evaluation that created it,
+  // so a captured colour would keep repainting the old theme.
+  const bg = window.__kvmBackdrop || '#fff';
   const area = (el) => {
     const r = el.getBoundingClientRect();
     return r.width > 32 && r.height > 32 ? r.width * r.height : 0;
@@ -109,8 +112,8 @@ export const CONSOLE_PICTURE_SCRIPT = `(() => {
   c.style.transform = '';
   c.style.transformOrigin = '';
   const head = document.head || document.documentElement;
-  document.documentElement.style.setProperty('background', '#fff', 'important');
-  if (document.body) document.body.style.setProperty('background', '#fff', 'important');
+  document.documentElement.style.setProperty('background', bg, 'important');
+  if (document.body) document.body.style.setProperty('background', bg, 'important');
   let sheet = document.getElementById('__kvm_picture_fit');
   if (!sheet) {
     sheet = document.createElement('style');
@@ -118,7 +121,7 @@ export const CONSOLE_PICTURE_SCRIPT = `(() => {
     head.appendChild(sheet);
   }
   sheet.textContent =
-    'html,body{overflow:hidden !important;background:#fff !important;height:100% !important;}' +
+    'html,body{overflow:hidden !important;background:' + bg + ' !important;height:100% !important;}' +
     '::-webkit-scrollbar{display:none !important;width:0 !important;height:0 !important;}';
   // Keep only the framebuffer: hide every sibling on the path up to <body> and
   // neutralise the containers the vendor sized for its own chrome.
@@ -150,7 +153,7 @@ export const CONSOLE_PICTURE_SCRIPT = `(() => {
     parent.style.setProperty('padding', '0', 'important');
     parent.style.setProperty('margin', '0', 'important');
     parent.style.setProperty('border', '0', 'important');
-    parent.style.setProperty('background', '#fff', 'important');
+    parent.style.setProperty('background', bg, 'important');
     parent.style.setProperty('box-shadow', 'none', 'important');
     node = parent;
   }
@@ -373,6 +376,7 @@ export class KvmSession {
   private win: BaseWindow;
   private fitTimer?: NodeJS.Timeout;
   private picturePaused = false;
+  private backdrop = frameBackdrop;
   private healthPollTimer?: NodeJS.Timeout;
   private viewerInputTimer?: NodeJS.Timeout;
   private healthClient?: RedfishClient;
@@ -1182,7 +1186,7 @@ export class KvmSession {
             const wsUrl = `${scheme}://${this.device.host}/vnc/vconsole?vck=${vcsid}`;
             const url = this.vnc!.viewerUrlForWebSocket(wsUrl, cookie, key2);
             this.vncActive = true;
-            this.vncUrl = url;
+            this.vncUrl = this.withBackdrop(url);
             this.hiddenBounds = { x: 0, y: 0, width: 1024, height: 768 };
             this.view.setBounds(this.hiddenBounds);
             this.view.setVisible(false);
@@ -1255,7 +1259,7 @@ export class KvmSession {
       const wsUrl = `${scheme}://${this.device.host}/vnc/vconsole?vck=${vcsid}`;
       const url = this.vnc.viewerUrlForWebSocket(wsUrl, cookie, key2);
       this.vncActive = true;
-      this.vncUrl = url;
+      this.vncUrl = this.withBackdrop(url);
       this.hiddenBounds = { x: 0, y: 0, width: 1024, height: 768 };
       this.view.setBounds(this.hiddenBounds);
       this.view.setVisible(false);
@@ -1275,7 +1279,7 @@ export class KvmSession {
     if (!this.vnc) return false;
     const url = this.vnc.viewerUrl(this.device.host, port, password);
     this.vncActive = true;
-    this.vncUrl = url;
+    this.vncUrl = this.withBackdrop(url);
     this.hiddenBounds = { x: 0, y: 0, width: 1024, height: 768 };
     this.view.setBounds(this.hiddenBounds);
     this.view.setVisible(false);
@@ -1909,7 +1913,7 @@ export class KvmSession {
     for (const frame of frames) {
       const res = await this.frameExec<{ nw: number; nh: number; w: number; h: number; k: number }>(
         frame,
-        CONSOLE_PICTURE_SCRIPT,
+        `window.__kvmBackdrop = ${JSON.stringify(this.backdrop)};\n${CONSOLE_PICTURE_SCRIPT}`,
         4000,
       );
       if (res) {
@@ -2291,14 +2295,56 @@ export class KvmSession {
   }
 
   /** Update the corner-mask colour on already-loaded pages (theme switch). */
+  /** novnc paints its own letterbox; hand it the app's backdrop colour. */
+  private withBackdrop(url: string): string {
+    try {
+      const u = new URL(url);
+      u.searchParams.set('bg', this.backdrop);
+      return u.toString();
+    } catch {
+      return url;
+    }
+  }
+
   applyFrameBackdrop(color = frameBackdrop): void {
+    const changed = color !== this.backdrop;
+    this.backdrop = color;
     for (const v of [this.view, this.webView, this.viewer]) {
       const wc = v?.webContents;
       if (!wc || wc.isDestroyed()) continue;
+      const bg = JSON.stringify(color);
       void wc
-        .executeJavaScript(`document.documentElement.style.setProperty('--kvm-corner', ${JSON.stringify(color)})`)
+        .executeJavaScript(
+          `(() => {
+            document.documentElement.style.setProperty('--kvm-corner', ${bg});
+            window.__kvmBackdrop = ${bg};
+            return true;
+          })()`,
+        )
         .catch(() => undefined);
     }
+    try {
+      this.viewer?.setBackgroundColor(color);
+    } catch {
+      /* ignore */
+    }
+    if (this.vncActive) {
+      const bg = JSON.stringify(color);
+      void this.view.webContents
+        .executeJavaScript(
+          `(() => {
+            document.documentElement.style.background = ${bg};
+            if (document.body) document.body.style.background = ${bg};
+            const screen = document.getElementById('screen');
+            if (screen) screen.style.background = ${bg};
+            if (window.__rfb) window.__rfb.background = ${bg};
+            return true;
+          })()`,
+        )
+        .catch(() => undefined);
+    }
+    // Re-run the fit so the letterbox around the picture changes colour too.
+    if (changed) void this.fitConsolePicture();
   }
 
   setGridSelected(on: boolean): void {
