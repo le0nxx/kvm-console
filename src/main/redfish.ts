@@ -12,6 +12,29 @@ export class RedfishError extends Error {
   }
 }
 
+/** Pull the human-readable reason out of a Redfish error payload. */
+function describeError(res: RawResponse): string {
+  const body = res.json as RedfishErrorBody | null;
+  const info = body?.error?.['@Message.ExtendedInfo'] ?? body?.['@Message.ExtendedInfo'];
+  const messages = (Array.isArray(info) ? info : info ? [info] : [])
+    .map((m) => m?.Message)
+    .filter((m): m is string => typeof m === 'string' && m.length > 0);
+  if (messages.length > 0) return messages.join('；');
+  const summary = body?.error?.message;
+  if (typeof summary === 'string' && summary.length > 0) return summary;
+  return `HTTP ${res.status}${res.text ? `：${res.text.slice(0, 200)}` : ''}`;
+}
+
+/** BMCs reject image URIs whose scheme disagrees with TransferProtocolType. */
+function transferProtocol(imageUrl: string): string | undefined {
+  try {
+    const scheme = new URL(imageUrl).protocol.replace(':', '').toUpperCase();
+    return scheme === 'HTTP' || scheme === 'HTTPS' ? scheme : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface VirtualMediaSlot {
   path: string;
   id: string;
@@ -246,10 +269,12 @@ export class RedfishClient {
   }
 
   async insertMedia(slot: VirtualMediaSlot, imageUrl: string): Promise<void> {
+    const protocol = transferProtocol(imageUrl);
     const res = await this.call(`${slot.path}/Actions/VirtualMedia.InsertMedia`, 'POST', {
       Image: imageUrl,
       Inserted: true,
       WriteProtected: true,
+      ...(protocol ? { TransferProtocolType: protocol } : {}),
     });
     if (res.status === 401) throw new RedfishError('Redfish 认证失败（用户名或密码错误）', 401);
     if (res.status < 400) return;
@@ -261,12 +286,10 @@ export class RedfishClient {
       // "virtual media has been connected before".
       await this.call(target, 'POST', { VmmControlType: 'Disconnect' }).catch(() => undefined);
       await new Promise((r) => setTimeout(r, 1200));
+      // iBMC rejects TransferProtocolType here; it derives the protocol from Image.
       const oem = await this.call(target, 'POST', { VmmControlType: 'Connect', Image: imageUrl });
       if (oem.status >= 400) {
-        throw new RedfishError(
-          `挂载失败 HTTP ${oem.status}${oem.text ? `：${oem.text.slice(0, 200)}` : ''}`,
-          oem.status,
-        );
+        throw new RedfishError(`挂载失败：${describeError(oem)}`, oem.status);
       }
       const taskPath = (oem.json as Record<string, unknown> | null)?.['@odata.id'];
       if (typeof taskPath === 'string') {

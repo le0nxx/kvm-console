@@ -1318,7 +1318,7 @@ function registerIpc(): void {
       const live = manager.get(device.id);
       const localVendor = ['xfusion', 'huawei', 'inspur'].includes(device.vendor);
       if (localVendor && live?.canLocalMount()) {
-        const local = await live.mountLocalIso(args.file);
+        const local = await live.mountIso(args.file);
         if (local.ok && args.bootOnce) {
           try {
             const origin = `${device.scheme}://${device.host}:${device.port}`;
@@ -1339,6 +1339,11 @@ function registerIpc(): void {
             bytes: 0,
             speed: 0,
           };
+        }
+        if (!local.ok && local.noLocalUi) {
+          // The vendor page has no upload menu (e.g. AMI MegaRAC consoles that
+          // run in a separate viewer): fall back to the BMC's Redfish action.
+          return await media.mount(device, store.passwordOf(device.id), args.file, args.bootOnce);
         }
         schedulePush();
         return local;
@@ -1391,7 +1396,7 @@ function registerIpc(): void {
     try {
       if (localMedia.has(id)) {
         const live = manager.get(id);
-        const ok = (await live?.unmountLocalIso()) ?? false;
+        const ok = (await live?.unmountIso()) ?? false;
         localMedia.delete(id);
         media.status[id] = { inserted: false, image: null };
         schedulePush();

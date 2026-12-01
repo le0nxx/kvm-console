@@ -65,6 +65,17 @@ export interface ViewerSeed {
  * framebuffer yet (login page, dashboard, console still booting).
  */
 const CONSOLE_PICTURE_SCRIPT = `(() => {
+  if (!window.__kvmPictureHidden) window.__kvmPictureHidden = new Set();
+  const hidden = window.__kvmPictureHidden;
+  // Automation (virtual media) needs the vendor controls back for a moment.
+  if (!window.__kvmPictureRestore) {
+    window.__kvmPictureRestore = () => {
+      try {
+        for (const el of hidden) el.style.removeProperty('display');
+        hidden.clear();
+      } catch (e) { /* ignore */ }
+    };
+  }
   const apply = () => {
   const area = (el) => {
     const r = el.getBoundingClientRect();
@@ -97,7 +108,10 @@ const CONSOLE_PICTURE_SCRIPT = `(() => {
     const parent = node.parentElement;
     if (!parent) break;
     for (const sibling of Array.from(parent.children)) {
-      if (sibling !== node) sibling.style.setProperty('display', 'none', 'important');
+      if (sibling !== node) {
+        sibling.style.setProperty('display', 'none', 'important');
+        hidden.add(sibling);
+      }
     }
     parent.style.setProperty('overflow', 'visible', 'important');
     parent.style.setProperty('padding', '0', 'important');
@@ -138,6 +152,7 @@ const CONSOLE_PICTURE_SCRIPT = `(() => {
   // after the video starts), so keep sweeping the DOM while the console lives.
   if (result && !window.__kvmPictureTimer) {
     window.__kvmPictureTimer = setInterval(() => {
+      if (window.__kvmPicturePause) return;
       try {
         apply();
       } catch (e) {
@@ -610,8 +625,12 @@ export class KvmSession {
     return `${this.device.scheme}://${this.device.host}:${this.device.port}/`;
   }
 
-  private async run<T>(script: string, timeoutMs = 8000): Promise<T | null> {
-    const wc = this.view.webContents;
+  /** Same as run(), but against an arbitrary contents (embedded viewer). */
+  private async runIn<T>(
+    wc: Electron.WebContents,
+    script: string,
+    timeoutMs = 5000,
+  ): Promise<T | null> {
     if (wc.isDestroyed()) return null;
     try {
       let timedOut = false;
@@ -625,6 +644,10 @@ export class KvmSession {
     } catch {
       return null;
     }
+  }
+
+  private async run<T>(script: string, timeoutMs = 8000): Promise<T | null> {
+    return this.runIn<T>(this.view.webContents, script, timeoutMs);
   }
 
   private async load(url: string): Promise<void> {
@@ -1922,9 +1945,12 @@ export class KvmSession {
           }
         } catch (e) { /* storage can be blocked */ }
         const flags = {};
-        for (const key of ['KVM_SESS_RECON_FLG', 'CD_SERVER_APP_FLAG', 'VMEDIA_MAX_COUNT_FLAG', 'HOST_CURSOR_ENABLED_FLAG']) {
+        for (const key of ['KVM_SESS_RECON_FLG', 'VMEDIA_MAX_COUNT_FLAG', 'HOST_CURSOR_ENABLED_FLAG']) {
           flags[key] = Boolean(window.CONSTANTS && window.CONSTANTS[key]);
         }
+        // The viewer only renders its media bar when this switch is on, but
+        // the dashboard under-reports it on BMCs that do serve KVM media.
+        flags.CD_SERVER_APP_FLAG = true;
         return {
           priv: (window.app && window.app.privilege_id) || window.privilege_id,
           kvm: window.kvm_access,
@@ -2277,14 +2303,138 @@ export class KvmSession {
     }
   }
 
+  /**
+   * Picture-only mode hides the vendor toolbar, but the virtual-media flow has
+   * to drive those very controls. Hand them back for the duration of the work.
+   */
+  private async setConsoleEditable(editable: boolean): Promise<void> {
+    const wc = this.activeContents();
+    if (wc.isDestroyed()) return;
+    const code = editable
+      ? `(() => { window.__kvmPicturePause = true; if (window.__kvmPictureRestore) window.__kvmPictureRestore(); return true; })()`
+      : `(() => { window.__kvmPicturePause = false; return true; })()`;
+    await wc.executeJavaScript(code, true).catch(() => undefined);
+    if (!editable) await this.fitConsolePicture();
+  }
+
   canLocalMount(): boolean {
     return !this.vncActive && !this.external;
+  }
+
+  /** AMI consoles live in the embedded viewer, iBMC consoles in the web page. */
+  async mountIso(
+    filePath: string,
+  ): Promise<{ ok: boolean; message: string; noLocalUi?: boolean }> {
+    if (this.viewerActive && this.viewer) return this.mountViewerIso(filePath);
+    return this.mountLocalIso(filePath);
+  }
+
+  async unmountIso(): Promise<boolean> {
+    if (this.viewerActive && this.viewer) return this.unmountViewerIso();
+    return this.unmountLocalIso();
+  }
+
+  /**
+   * Mount an ISO through the AMI MegaRAC viewer's media redirection bar. The
+   * firmware only exposes that bar to its own popup, so it is un-hidden here
+   * and fed through the same file input the vendor UI uses.
+   */
+  private async mountViewerIso(
+    filePath: string,
+  ): Promise<{ ok: boolean; message: string; noLocalUi?: boolean }> {
+    const wc = this.activeContents();
+    try {
+      await this.setConsoleEditable(true);
+      const found = await this.runIn<boolean>(
+        wc,
+        `(() => {
+          const bar = document.getElementById('media_redirection');
+          const start = document.getElementById('media');
+          if (!bar || !start) return false;
+          bar.removeAttribute('hidden');
+          bar.style.display = '';
+          start.removeAttribute('disabled');
+          return true;
+        })()`,
+        3000,
+      );
+      if (!found) return { ok: false, message: '当前页面没有 CD/DVD 菜单', noLocalUi: true };
+
+      const dbg = wc.debugger;
+      if (!dbg.isAttached()) dbg.attach('1.3');
+      await dbg.sendCommand('DOM.enable');
+      const doc = await dbg.sendCommand('DOM.getDocument', { depth: 2 });
+      const node = await dbg.sendCommand('DOM.querySelector', {
+        nodeId: doc.root.nodeId,
+        selector: '#files',
+      });
+      if (!node?.nodeId) return { ok: false, message: '没有找到镜像文件选择框' };
+      await dbg.sendCommand('DOM.setFileInputFiles', { files: [filePath], nodeId: node.nodeId });
+
+      // chooseISO validates the picked file before Start Media will accept it.
+      let chosen = false;
+      for (let i = 0; i < 25; i++) {
+        await sleep(200);
+        if (await this.runIn<boolean>(wc, `(() => Boolean(window.file))()`, 1500)) {
+          chosen = true;
+          break;
+        }
+      }
+      if (!chosen) return { ok: false, message: '已选择镜像，但控制台没有接受该文件' };
+
+      await this.runIn(
+        wc,
+        `(() => { const b = document.getElementById('media'); if (b) b.click(); return true; })()`,
+        3000,
+      );
+      for (let i = 0; i < 40; i++) {
+        await sleep(400);
+        const state = await this.runIn<number>(
+          wc,
+          `(() => { const cd = window.cdrom; const ws = cd && cd.sock && cd.sock.sock; return ws ? ws.readyState : 0; })()`,
+          4000,
+        );
+        if (state === 1) {
+          return { ok: true, message: `已通过本地上传挂载 ${filePath.split('/').pop()}` };
+        }
+      }
+      return { ok: false, message: '本地上传已开始，但控制台没有建立媒体连接' };
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    } finally {
+      await this.setConsoleEditable(false);
+    }
+  }
+
+  private async unmountViewerIso(): Promise<boolean> {
+    const wc = this.activeContents();
+    try {
+      await this.setConsoleEditable(true);
+      const had = await this.runIn<boolean>(wc, `(() => Boolean(window.cdrom))()`, 2000);
+      if (!had) return true;
+      await this.runIn(
+        wc,
+        `(() => { const b = document.getElementById('media'); if (b) b.click(); return true; })()`,
+        2000,
+      );
+      for (let i = 0; i < 15; i++) {
+        await sleep(300);
+        const still = await this.runIn<boolean>(wc, `(() => Boolean(window.cdrom))()`, 1200);
+        if (!still) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      await this.setConsoleEditable(false);
+    }
   }
 
   /** Mount an ISO through the vendor web console's own local-file uploader. */
   async unmountLocalIso(): Promise<boolean> {
     const wc = this.view.webContents;
     try {
+      await this.setConsoleEditable(true);
       const dbg = wc.debugger;
       if (!dbg.isAttached()) dbg.attach('1.3');
       const icon = await this.run<{ x: number; y: number } | null>(
@@ -2323,12 +2473,17 @@ export class KvmSession {
       return true;
     } catch {
       return false;
+    } finally {
+      await this.setConsoleEditable(false);
     }
   }
 
-  async mountLocalIso(filePath: string): Promise<{ ok: boolean; message: string }> {
+  async mountLocalIso(
+    filePath: string,
+  ): Promise<{ ok: boolean; message: string; noLocalUi?: boolean }> {
     const wc = this.view.webContents;
     try {
+      await this.setConsoleEditable(true);
       wc.focus();
       const icon = await this.run<{ x: number; y: number } | null>(
         `(() => {
@@ -2340,7 +2495,7 @@ export class KvmSession {
         })()`,
         2000,
       );
-      if (!icon) return { ok: false, message: '当前页面没有 CD/DVD 菜单' };
+      if (!icon) return { ok: false, message: '当前页面没有 CD/DVD 菜单', noLocalUi: true };
 
       const dbg = wc.debugger;
       if (!dbg.isAttached()) dbg.attach('1.3');
@@ -2406,6 +2561,8 @@ export class KvmSession {
       return { ok: false, message: '本地上传已开始，但 BMC 没有在 20 秒内确认连接' };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    } finally {
+      await this.setConsoleEditable(false);
     }
   }
 
