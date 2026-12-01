@@ -59,6 +59,69 @@ export interface ViewerSeed {
   flags: Record<string, unknown>;
 }
 
+/**
+ * Page script that leaves only the console picture visible and scales it into
+ * the pane. Returns the applied geometry, or null when the page has no
+ * framebuffer yet (login page, dashboard, console still booting).
+ */
+const CONSOLE_PICTURE_SCRIPT = `(() => {
+  const area = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 32 && r.height > 32 ? r.width * r.height : 0;
+  };
+  const canvases = Array.from(document.querySelectorAll('canvas')).filter((el) => area(el) > 0);
+  const videos = Array.from(document.querySelectorAll('video')).filter((el) => area(el) > 0 && el.videoWidth > 0);
+  const candidates = canvases.concat(videos);
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => area(b) - area(a));
+  const c = candidates[0];
+  c.style.transform = '';
+  c.style.transformOrigin = '';
+  const head = document.head || document.documentElement;
+  document.documentElement.style.setProperty('background', '#fff', 'important');
+  if (document.body) document.body.style.setProperty('background', '#fff', 'important');
+  let sheet = document.getElementById('__kvm_picture_fit');
+  if (!sheet) {
+    sheet = document.createElement('style');
+    sheet.id = '__kvm_picture_fit';
+    head.appendChild(sheet);
+  }
+  sheet.textContent =
+    'html,body{overflow:hidden !important;background:#fff !important;height:100% !important;}' +
+    '::-webkit-scrollbar{display:none !important;width:0 !important;height:0 !important;}';
+  // Keep only the framebuffer: hide every sibling on the path up to <body> and
+  // neutralise the containers the vendor sized for its own chrome.
+  let node = c;
+  for (let depth = 0; depth < 14 && node && node !== document.body; depth++) {
+    const parent = node.parentElement;
+    if (!parent) break;
+    for (const sibling of Array.from(parent.children)) {
+      if (sibling !== node) sibling.style.setProperty('display', 'none', 'important');
+    }
+    parent.style.setProperty('overflow', 'visible', 'important');
+    parent.style.setProperty('padding', '0', 'important');
+    parent.style.setProperty('margin', '0', 'important');
+    parent.style.setProperty('border', '0', 'important');
+    parent.style.setProperty('background', '#fff', 'important');
+    parent.style.setProperty('box-shadow', 'none', 'important');
+    node = parent;
+  }
+  const r = c.getBoundingClientRect();
+  const nw = Math.max(1, Math.round(r.width));
+  const nh = Math.max(1, Math.round(r.height));
+  const availW = Math.max(1, window.innerWidth);
+  const availH = Math.max(1, window.innerHeight);
+  const k = Math.min(availW / nw, availH / nh);
+  const w = Math.max(1, Math.floor(nw * k));
+  const h = Math.max(1, Math.floor(nh * k));
+  // Top edge anchors to the pane, leftover width stays as white margins.
+  const dx = Math.round((availW - w) / 2 - r.left);
+  const dy = Math.round(-r.top);
+  c.style.transformOrigin = 'top left';
+  c.style.transform = 'translate(' + dx + 'px,' + dy + 'px) scale(' + k + ')';
+  return { nw, nh, w, h, k, availW, availH };
+})()`;
+
 /** Resolves true when a TCP port accepts a connection within `timeoutMs`. */
 function tcpOpen(host: string, port: number, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -1628,90 +1691,46 @@ export class KvmSession {
    * visible at the largest size that fits the pane, aspect ratio untouched.
    */
   /**
-   * Show only the console framebuffer inside the pane.
+   * Show only the console picture inside the pane, for every vendor.
    *
-   * The vendor viewer is a full admin UI (toolbar, hot-key menus, status bar);
-   * in a small pane that chrome eats most of the tile. Walking up from the
-   * canvas and hiding every sibling leaves just the video, which is then
-   * contain-scaled to the largest size the pane allows — whole picture, aspect
-   * ratio untouched, never cropped, letterboxed on the app background.
+   * Vendor consoles are full admin pages (toolbars, hot-key menus, status
+   * bars); in a pane that chrome eats the tile. Walking up from the
+   * framebuffer element and hiding every sibling leaves just the picture,
+   * which is then contain-scaled into the pane: aspect ratio untouched, top
+   * edge aligned to the pane, leftover width kept as plain white margins and
+   * any excess height clipped at the bottom.
    */
-  private async fitViewer(wc: Electron.WebContents): Promise<void> {
+  private async fitConsolePicture(): Promise<boolean> {
+    const wc = this.activeContents();
+    if (wc.isDestroyed()) return false;
     try {
       wc.setZoomFactor(1);
-    } catch {
-      return;
+    } catch (err) {
+      debugSession({ event: 'fit-picture-error', id: this.id, step: 'zoom', message: String(err) });
+      return false;
     }
     await sleep(30);
-    const code = `(() => {
-      // Firmware keeps scratch canvases around; the framebuffer is the largest.
-      const canvases = Array.from(document.querySelectorAll('canvas')).filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 32 && r.height > 32;
-      });
-      canvases.sort((a, b) => {
-        const ra = a.getBoundingClientRect();
-        const rb = b.getBoundingClientRect();
-        return rb.width * rb.height - ra.width * ra.height;
-      });
-      const c = canvases[0];
-      if (!c) return null;
-      c.style.transform = '';
-      c.style.transformOrigin = '';
-      const head = document.head || document.documentElement;
-      document.documentElement.style.setProperty('background', '#fff', 'important');
-      if (document.body) document.body.style.setProperty('background', '#fff', 'important');
-      let sheet = document.getElementById('__kvm_viewer_fit');
-      if (!sheet) {
-        sheet = document.createElement('style');
-        sheet.id = '__kvm_viewer_fit';
-        head.appendChild(sheet);
+    let frames: Electron.WebFrameMain[] = [];
+    try {
+      frames = [...wc.mainFrame.framesInSubtree];
+    } catch (err) {
+      debugSession({ event: 'fit-picture-error', id: this.id, step: 'frames', message: String(err) });
+      frames = [wc.mainFrame];
+    }
+
+    // The framebuffer can sit in a vendor iframe, so try each frame.
+    for (const frame of frames) {
+      const res = await this.frameExec<{ nw: number; nh: number; w: number; h: number; k: number }>(
+        frame,
+        CONSOLE_PICTURE_SCRIPT,
+        4000,
+      );
+      if (res) {
+        debugSession({ event: 'fit-picture', id: this.id, viewer: this.viewerActive, ...res });
+        return true;
       }
-      sheet.textContent =
-        'html,body{overflow:hidden !important;background:#fff !important;height:100% !important;}' +
-        '::-webkit-scrollbar{display:none !important;width:0 !important;height:0 !important;}';
-      // Keep only the canvas: hide every sibling on the path up to <body> and
-      // neutralise the containers the firmware sized for its own chrome.
-      let node = c;
-      for (let depth = 0; depth < 12 && node && node !== document.body; depth++) {
-        const parent = node.parentElement;
-        if (!parent) break;
-        for (const sibling of Array.from(parent.children)) {
-          if (sibling !== node) {
-            sibling.style.setProperty('display', 'none', 'important');
-          }
-        }
-        parent.style.setProperty('overflow', 'visible', 'important');
-        parent.style.setProperty('padding', '0', 'important');
-        parent.style.setProperty('margin', '0', 'important');
-        parent.style.setProperty('border', '0', 'important');
-        // Bare firmware panels behind the video would otherwise paint grey
-        // chrome bands next to the picture; keep the page's plain white.
-        parent.style.setProperty('background', '#fff', 'important');
-        parent.style.setProperty('box-shadow', 'none', 'important');
-        node = parent;
-      }
-      const r = c.getBoundingClientRect();
-      const nw = Math.max(1, Math.round(r.width));
-      const nh = Math.max(1, Math.round(r.height));
-      const availW = Math.max(1, window.innerWidth);
-      const availH = Math.max(1, window.innerHeight);
-      const k = Math.min(availW / nw, availH / nh);
-      const w = Math.max(1, Math.floor(nw * k));
-      const h = Math.max(1, Math.floor(nh * k));
-      // Anchored to the top edge like the other panes: any leftover height
-      // stays below the picture, horizontal leftovers stay as white margins.
-      const dx = Math.round((availW - w) / 2 - r.left);
-      const dy = Math.round(-r.top);
-      c.style.transformOrigin = 'top left';
-      c.style.transform = 'translate(' + dx + 'px,' + dy + 'px) scale(' + k + ')';
-      return { nw, nh, w, h, k, availW, availH };
-    })()`;
-    const res = await Promise.race([
-      wc.executeJavaScript(code, true).catch(() => null),
-      sleep(3000).then(() => null),
-    ]) as { nw: number; nh: number; w: number; h: number; k: number } | null;
-    if (res) debugSession({ event: 'fit-viewer', id: this.id, ...res });
+    }
+    return false;
   }
 
   private async applyFit(rect: Rect): Promise<void> {
@@ -1719,12 +1738,16 @@ export class KvmSession {
     if (rect.width < 120 || rect.height < 80) return;
     const wc = this.activeContents();
     if (wc.isDestroyed()) return;
-    // Vendor viewer: scale its framebuffer with CSS instead of page zoom. Page
-    // zoom re-lays out the whole firmware UI, which pushes its toolbar and
-    // status bar out of the pane and leaves scrollbars over the console.
-    if (this.viewerActive) {
-      await this.fitViewer(wc);
-      return;
+    // Once the console is live, show the picture alone instead of the vendor
+    // page; page zoom would keep its chrome and scrollbars in the pane.
+    if (this.state === 'ready') {
+      let fitted = false;
+      try {
+        fitted = await this.fitConsolePicture();
+      } catch (err) {
+        debugSession({ event: 'apply-fit-error', id: this.id, message: String(err) });
+      }
+      if (fitted) return;
     }
 
     try {

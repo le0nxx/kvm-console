@@ -31,7 +31,7 @@ if (!url) {
     });
     rfb.scaleViewport = true;
     rfb.resizeSession = false;
-    rfb.background = '#000';
+    rfb.background = '#fff';
     rfb.addEventListener('connect', () => {
       hint.classList.add('hidden');
       loading?.classList.add('hidden');
