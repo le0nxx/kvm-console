@@ -165,23 +165,28 @@ export const CONSOLE_PICTURE_SCRIPT = `(() => {
   const dx = Math.round((availW - w) / 2 - r.left);
   const dy = Math.round(-r.top);
   const place = (el, gapX, gapY) => {
+    const next = 'translate(' + (dx + gapX) + 'px,' + (dy + gapY) + 'px) scale(' + k + ')';
+    if (el.style.transform === next && el.style.transformOrigin === 'top left') return;
     el.style.transformOrigin = 'top left';
-    el.style.transform =
-      'translate(' + (dx + gapX) + 'px,' + (dy + gapY) + 'px) scale(' + k + ')';
+    el.style.transform = next;
   };
-  place(c, 0, 0);
-  // Same-size surfaces stacked over the framebuffer have to follow it, or the
-  // vendor maps mouse offsets against a surface the user cannot see.
+  // Same-size surfaces stacked over the framebuffer have to follow it exactly,
+  // or the vendor maps mouse offsets against a surface the user cannot see.
+  // Natural sizes and layout offsets are used: the CSS transform is ours, so
+  // measuring it back would feed the previous shift into the next sweep.
   const near = (a, b) => Math.abs(a - b) <= Math.max(4, b * 0.1);
+  const naturalW = c.videoWidth || c.width || Math.round(r.width);
+  const naturalH = c.videoHeight || c.height || Math.round(r.height);
+  place(c, 0, 0);
   for (const el of document.querySelectorAll('canvas, video')) {
     if (el === c) continue;
-    const er = el.getBoundingClientRect();
-    if (er.width < 32 || er.height < 32) continue;
-    if (!near(er.width, r.width) || !near(er.height, r.height)) continue;
-    el.style.setProperty('position', 'absolute');
+    const w = el.videoWidth || el.width || 0;
+    const h = el.videoHeight || el.height || 0;
+    if (!w || !h || !near(w, naturalW) || !near(h, naturalH)) continue;
+    const sameParent = el.offsetParent && el.offsetParent === c.offsetParent;
     el.style.setProperty('pointer-events', 'auto');
     el.style.setProperty('z-index', '2');
-    place(el, er.left - r.left, er.top - r.top);
+    place(el, sameParent ? el.offsetLeft - c.offsetLeft : 0, sameParent ? el.offsetTop - c.offsetTop : 0);
   }
   return { nw, nh, w, h, k, availW, availH };
   };
