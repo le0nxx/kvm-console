@@ -125,6 +125,9 @@ export const CONSOLE_PICTURE_SCRIPT = `(() => {
         sibling.style.setProperty('opacity', '0', 'important');
         continue;
       }
+      // Overlay surfaces (AMI's cursor canvas, input layers) carry the mouse
+      // handlers and sit above the framebuffer; they are aligned below.
+      if (sibling.matches && sibling.matches('canvas, video')) continue;
       sibling.style.setProperty('display', 'none', 'important');
       hidden.add(sibling);
     }
@@ -161,8 +164,25 @@ export const CONSOLE_PICTURE_SCRIPT = `(() => {
   // Top edge anchors to the pane, leftover width stays as white margins.
   const dx = Math.round((availW - w) / 2 - r.left);
   const dy = Math.round(-r.top);
-  c.style.transformOrigin = 'top left';
-  c.style.transform = 'translate(' + dx + 'px,' + dy + 'px) scale(' + k + ')';
+  const place = (el, gapX, gapY) => {
+    el.style.transformOrigin = 'top left';
+    el.style.transform =
+      'translate(' + (dx + gapX) + 'px,' + (dy + gapY) + 'px) scale(' + k + ')';
+  };
+  place(c, 0, 0);
+  // Same-size surfaces stacked over the framebuffer have to follow it, or the
+  // vendor maps mouse offsets against a surface the user cannot see.
+  const near = (a, b) => Math.abs(a - b) <= Math.max(4, b * 0.1);
+  for (const el of document.querySelectorAll('canvas, video')) {
+    if (el === c) continue;
+    const er = el.getBoundingClientRect();
+    if (er.width < 32 || er.height < 32) continue;
+    if (!near(er.width, r.width) || !near(er.height, r.height)) continue;
+    el.style.setProperty('position', 'absolute');
+    el.style.setProperty('pointer-events', 'auto');
+    el.style.setProperty('z-index', '2');
+    place(el, er.left - r.left, er.top - r.top);
+  }
   return { nw, nh, w, h, k, availW, availH };
   };
   const result = apply();
@@ -2019,17 +2039,18 @@ export class KvmSession {
     const viewer = this.viewer;
     if (!viewer) return;
     const wc = viewer.webContents;
-    for (let attempt = 0; attempt < 10; attempt++) {
+    for (let attempt = 0; attempt < 24; attempt++) {
       await sleep(1500);
       if (this.disposed || wc.isDestroyed()) return;
       const state = await this.runIn<{ master: boolean; slave: boolean }>(
         wc,
         `(() => {
           const full = document.getElementById('request_full');
-          const slave = Boolean(full && full.getBoundingClientRect().width > 0);
-          if (slave && !window.master && !window.__kvmFullRequested) {
-            // Ask once: a real master sees the request in its own dialog.
-            window.__kvmFullRequested = true;
+          const slave = Boolean(full) && !window.master;
+          // The request button lives in the toolbar the picture sweep hides, so
+          // its box is zero-sized: trigger it by reference, not by visibility.
+          if (slave && (window.__kvmFullRequests || 0) < 3) {
+            window.__kvmFullRequests = (window.__kvmFullRequests || 0) + 1;
             full.click();
           }
           const box = document.getElementById('kvm_textbox');
@@ -2051,6 +2072,12 @@ export class KvmSession {
               },
               true,
             );
+          }
+          // Absolute mode is what a graphical guest expects; the firmware only
+          // sends the current mode once and a slave session never sees it.
+          if (window.master && !(window.mousemode >= 1 && window.mousemode <= 3)) {
+            const abs = document.getElementById('absolute_mm');
+            if (abs) abs.click();
           }
           return { master: Boolean(window.master), slave };
         })()`,

@@ -71,7 +71,7 @@ function consolePage() {
     head: element('head'),
     documentElement: element('html'),
     querySelectorAll(selector) {
-      if (selector === 'canvas') return canvases.slice();
+      if (selector === 'canvas' || selector === 'canvas, video') return canvases.slice();
       return [];
     },
     getElementById: (id) => doc.head.children.find((c) => c.id === id) ?? null,
@@ -128,4 +128,19 @@ test('picture fit parks form controls instead of hiding them', () => {
   assert.equal(keybox.style.getPropertyValue('display'), '');
   assert.equal(keybox.style.getPropertyValue('position'), 'fixed');
   assert.equal(page.toolbar.style.getPropertyValue('display'), 'none');
+});
+
+test('picture fit keeps overlay surfaces aligned with the framebuffer', () => {
+  const page = consolePage();
+  // AMI renders the mouse-capture surface as a same-size canvas next to #kvm.
+  const cursor = element('canvas', { width: 1024, height: 768 });
+  cursor.id = 'cursor_canvas';
+  page.kvm.parentElement.appendChild(cursor);
+  page.canvases.push(cursor);
+
+  vm.runInContext(CONSOLE_PICTURE_SCRIPT, page.context);
+
+  assert.equal(cursor.style.getPropertyValue('display'), '', 'the cursor surface stays visible');
+  assert.match(cursor.style.transform, /scale\(/, 'and follows the picture scale');
+  assert.equal(page.kvm.style.getPropertyValue('display'), '');
 });
