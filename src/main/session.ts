@@ -116,6 +116,15 @@ export const CONSOLE_PICTURE_SCRIPT = `(() => {
     if (!parent) break;
     for (const sibling of Array.from(parent.children)) {
       if (sibling === node || sibling.contains(c)) continue;
+      // Vendor viewers focus a hidden input to capture keystrokes; hiding it
+      // with display:none would silently kill keyboard input, so park it.
+      if (sibling.matches && sibling.matches('input, textarea, select')) {
+        sibling.style.setProperty('position', 'fixed', 'important');
+        sibling.style.setProperty('left', '-4000px', 'important');
+        sibling.style.setProperty('top', '0', 'important');
+        sibling.style.setProperty('opacity', '0', 'important');
+        continue;
+      }
       sibling.style.setProperty('display', 'none', 'important');
       hidden.add(sibling);
     }
@@ -401,7 +410,11 @@ export class KvmSession {
     this.wireTransientHandlers();
   }
 
+  /** The contents the user sees: the AMI viewer when the console is embedded there. */
   get webContents() {
+    if (this.viewerActive && this.viewer && !this.viewer.webContents.isDestroyed()) {
+      return this.viewer.webContents;
+    }
     return this.view.webContents;
   }
 
@@ -1988,11 +2001,62 @@ export class KvmSession {
       /* ignore */
     }
     this.setState('ready', 'HTML5 控制台（内嵌）');
+    void this.prepareViewerInput();
     this.hooks.onUpdate(this);
     try {
       await viewer.webContents.loadURL(target.toString());
     } catch {
       /* load failures surface through did-fail-load */
+    }
+  }
+
+  /**
+   * AMI only forwards keyboard/mouse for the client holding full access, and it
+   * reads keys from a textbox it shows on demand. Claim access and keep that
+   * textbox usable so an embedded console behaves like the firmware's popup.
+   */
+  private async prepareViewerInput(): Promise<void> {
+    const viewer = this.viewer;
+    if (!viewer) return;
+    const wc = viewer.webContents;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await sleep(1500);
+      if (this.disposed || wc.isDestroyed()) return;
+      const state = await this.runIn<{ master: boolean; slave: boolean }>(
+        wc,
+        `(() => {
+          const full = document.getElementById('request_full');
+          const slave = Boolean(full && full.getBoundingClientRect().width > 0);
+          if (slave && !window.master && !window.__kvmFullRequested) {
+            // Ask once: a real master sees the request in its own dialog.
+            window.__kvmFullRequested = true;
+            full.click();
+          }
+          const box = document.getElementById('kvm_textbox');
+          if (box && !window.__kvmTextboxReady) {
+            window.__kvmTextboxReady = true;
+            box.style.setProperty('position', 'fixed');
+            box.style.setProperty('left', '-4000px');
+            box.style.setProperty('top', '0');
+            box.style.setProperty('opacity', '0');
+            box.style.setProperty('display', 'block');
+            document.addEventListener(
+              'pointerdown',
+              () => {
+                try {
+                  box.focus();
+                } catch (e) {
+                  /* ignore */
+                }
+              },
+              true,
+            );
+          }
+          return { master: Boolean(window.master), slave };
+        })()`,
+        2500,
+      ).catch(() => null);
+      if (state?.master && !state.slave) return;
     }
   }
 
@@ -2578,7 +2642,8 @@ export class KvmSession {
 
   async injectKey(input: Electron.Input): Promise<void> {
     if (this.disposed) return;
-    const wc = this.view.webContents;
+    // Broadcast and the app's own key senders must hit the console in view.
+    const wc = this.activeContents();
     if (wc.isDestroyed()) return;
     const info = this.keyInfo(input.key || '');
     if (!info) return;

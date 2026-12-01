@@ -31,6 +31,9 @@ function element(tag, { id = '', width = 0, height = 0 } = {}) {
     height,
     videoWidth: 0,
     isConnected: true,
+    matches(selector) {
+      return selector.split(',').some((part) => tag.toUpperCase() === part.trim().toUpperCase());
+    },
     contains(other) {
       for (let n = other; n; n = n.parentElement) if (n === node) return true;
       return false;
@@ -113,4 +116,16 @@ test('picture fit keeps the pinned framebuffer when another surface appears', ()
   assert.match(page.kvm.style.transform, /scale\(/, 'the picture is still fitted');
   assert.equal(overlay.style.transform, '', 'the overlay is not treated as the picture');
   assert.equal(page.kvm.style.getPropertyValue('display'), '', 'the picture is never hidden');
+});
+
+test('picture fit parks form controls instead of hiding them', () => {
+  const page = consolePage();
+  const keybox = element('input', { id: 'kvm_textbox', width: 0, height: 0 });
+  page.body.appendChild(keybox);
+  vm.runInContext(CONSOLE_PICTURE_SCRIPT, page.context);
+
+  // display:none would make the vendor's key textbox unfocusable.
+  assert.equal(keybox.style.getPropertyValue('display'), '');
+  assert.equal(keybox.style.getPropertyValue('position'), 'fixed');
+  assert.equal(page.toolbar.style.getPropertyValue('display'), 'none');
 });
