@@ -320,6 +320,8 @@ export interface SessionHooks {
   onOffline?: (device: Device) => void;
   onDownload?: (id: string, event: DownloadEvent) => void;
   onShortcutInput?: (input: { control: boolean; shift: boolean; alt: boolean; meta: boolean; key: string; code?: string }) => void;
+  /** The console moved to a new WebContents (the AMI viewer); wire it up again. */
+  onConsoleContents?: (wc: Electron.WebContents) => void;
 }
 
 /**
@@ -2123,6 +2125,7 @@ export class KvmSession {
     } catch {
       /* ignore */
     }
+    this.hooks.onConsoleContents?.(viewer.webContents);
     viewer.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     if (DEBUG_CONSOLE) {
       viewer.webContents.on('console-message', (event: Electron.Event & { message?: string }) => {

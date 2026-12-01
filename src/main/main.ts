@@ -640,6 +640,20 @@ function isBrowserShortcut(input: Electron.Input): boolean {
   return false;
 }
 
+/** Keys, focus and click-to-close belong to whichever contents shows the console. */
+function wireConsoleContents(wc: WebContents): void {
+  if (!wc || wc.isDestroyed()) return;
+  wireShortcuts(wc);
+  wc.on('focus', () => {
+    if (panelVisible) setTimeout(focusPanelIfOpen, 20);
+  });
+  wc.on('before-mouse-event', (_event, mouse) => {
+    if (!panelState) return;
+    if (mouse.type !== 'mouseDown' || mouse.button !== 'left') return;
+    setPanelState(null);
+  });
+}
+
 function wireShortcuts(wc: WebContents): void {
   if (wired.has(wc)) return;
   wired.add(wc);
@@ -797,15 +811,7 @@ async function createWindow(): Promise<void> {
       schedulePush();
     },
     (session) => {
-      wireShortcuts(session.webContents);
-      session.webContents.on('focus', () => {
-        if (panelVisible) setTimeout(focusPanelIfOpen, 20);
-      });
-      session.webContents.on('before-mouse-event', (_event, mouse) => {
-        if (!panelState) return;
-        if (mouse.type !== 'mouseDown' || mouse.button !== 'left') return;
-        setPanelState(null);
-      });
+      wireConsoleContents(session.webContents);
     },
     (id, patch) => {
       store.updateMeta(id, patch);
@@ -828,6 +834,7 @@ async function createWindow(): Promise<void> {
         }
       }
     },
+    (wc) => wireConsoleContents(wc),
   );
   registerIpc();
   nativeTheme.on('updated', () => {

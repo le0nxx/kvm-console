@@ -22,6 +22,7 @@ export class SessionManager {
     private onOffline?: (device: Device) => void,
     private onDownload?: (id: string, event: import('./types').DownloadEvent) => void,
     private onShortcutInput?: (input: { control: boolean; shift: boolean; alt: boolean; meta: boolean; key: string; code?: string }) => void,
+    private onConsoleContents?: (wc: Electron.WebContents) => void,
   ) {}
 
   syncOpen(): void {
@@ -45,6 +46,7 @@ export class SessionManager {
           onOffline: (device) => this.onOffline?.(device),
           onDownload: (id, event) => this.onDownload?.(id, event),
           onShortcutInput: (input) => this.onShortcutInput?.(input),
+          onConsoleContents: (wc) => this.onConsoleContents?.(wc),
         },
         this.vnc,
       );

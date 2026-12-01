@@ -1347,7 +1347,9 @@ function bindTopbar() {
   if (!PANEL_MODE) {
     document.addEventListener('pointerdown', (e) => {
       if (!panelUi.dockOpen) return;
-      if (e.target.closest('#topbar')) return;
+      // The toolbar stays interactive (its buttons switch panels and toggle the
+      // dock), but a click on its background still dismisses the panel.
+      if (e.target.closest('#topbar button, #topbar input, #topbar select, #topbar a')) return;
       if (e.target.closest('#tool-dock') || e.target.closest('#panel')) return;
       api.setPanel(null);
     }, true);
