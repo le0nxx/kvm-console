@@ -400,6 +400,7 @@ export class KvmSession {
   private vncActive = false;
   private vncUrl?: string;
   private dellPopup: string | null = null;
+  private webDownloadHooked = false;
   private downloadHandler?: (
     event: Electron.Event,
     item: Electron.DownloadItem,
@@ -520,6 +521,21 @@ export class KvmSession {
     });
   }
 
+  /** Every contents this session shows: console, embedded viewer, web pane, popup. */
+  private ownsContents(target: Electron.WebContents): boolean {
+    const views = [
+      this.view,
+      this.viewer,
+      this.webView,
+      this.consoleWin ? { webContents: this.consoleWin.webContents } : null,
+    ];
+    return views.some((view) => {
+      if (!view) return false;
+      const contents = view.webContents;
+      return !contents.isDestroyed() && contents.id === target.id;
+    });
+  }
+
   private wireTransientHandlers(): void {
     const wc = this.view.webContents;
     wc.setAudioMuted(true);
@@ -529,14 +545,13 @@ export class KvmSession {
     this.downloadHandler = (_e, item, source) => {
       const url = item.getURL();
       const fileName = item.getFilename() || '';
-      // will-download is registered on the shared partition session, so filter
-      // by origin: another tab or the "open web" view must not touch this one.
+      // will-download is registered on a shared partition session, so filter by
+      // origin: only contents owned by this session may claim the download.
       const origin = source ?? null;
-      const fromWeb = Boolean(origin && this.webView && origin === this.webView.webContents);
-      if (origin && origin !== wc && !fromWeb) return;
+      if (origin && !this.ownsContents(origin)) return;
       if (/\.jnlp(\?|$)/i.test(url) || /\.jnlp$/i.test(fileName)) {
         item.cancel();
-        if (!fromWeb) void this.recoverFromJavaKvm();
+        if (origin === wc) void this.recoverFromJavaKvm();
         return;
       }
       let target = '';
@@ -2961,6 +2976,16 @@ export class KvmSession {
       } catch {
         /* older electron */
       }
+      // The web pane keeps its own cookie jar, so it also needs its own
+      // download hook — otherwise every export lands in a save dialog.
+      if (this.downloadHandler && !this.webDownloadHooked) {
+        this.webDownloadHooked = true;
+        try {
+          electronSession.fromPartition(partition).on('will-download', this.downloadHandler);
+        } catch {
+          this.webDownloadHooked = false;
+        }
+      }
       this.webView = new WebContentsView({
         webPreferences: {
           partition,
@@ -3372,6 +3397,11 @@ export class KvmSession {
     this.disposed = true;
     if (this.downloadHandler) {
       try { this.view.webContents.session.off('will-download', this.downloadHandler); } catch { /* ignore */ }
+      try {
+        electronSession.fromPartition(this.webPartition()).off('will-download', this.downloadHandler);
+      } catch {
+        /* ignore */
+      }
       this.downloadHandler = undefined;
     }
     this.stopHealth();
