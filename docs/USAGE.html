@@ -1,16 +1,178 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>KVM Console 2.3.13 使用说明</title>
-<style>body{max-width:900px;margin:32px auto;padding:0 20px;font:14px/1.75 "Noto Sans","Noto Sans SC",sans-serif;color:#232627;background:#fcfcfc}h1{font-size:24px}h2{margin-top:28px;border-bottom:1px solid #cdd4d9;padding-bottom:4px}code{background:#eff0f1;padding:2px 5px;border-radius:3px}li{margin:3px 0}</style></head><body>
-<h1>KVM Console 2.3.13 使用说明</h1>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>KVM Console 2.3.14 使用说明</title>
+<style>body{max-width:900px;margin:32px auto;padding:0 20px;font:14px/1.75 "Noto Sans","Noto Sans SC",sans-serif;color:#232627;background:#fcfcfc}h1{font-size:24px}h2{margin-top:28px;border-bottom:1px solid #e3e6e8;padding-bottom:6px}code{background:#eef1f3;padding:1px 5px;border-radius:4px}pre{background:#0f1720;color:#d7e2ee;padding:12px 14px;border-radius:8px;overflow:auto}li{margin:4px 0}</style>
+</head><body>
+<h1>KVM Console 2.3.14 使用说明</h1>
 <p>多路网页 KVM 控制台，支持华为/超聚变 iBMC、戴尔 iDRAC、浪潮 ISBMC 及通用 BMC。</p>
-<h2>安装</h2><p>Linux：<code>sudo pacman -U kvm-console-2.3.13-1-x86_64.pkg.tar.zst</code></p><p>Windows：运行 setup 安装版或 portable 免安装版，安装器可选择是否创建桌面/开始菜单快捷方式。</p>
-<h2>连接</h2><p>顶栏「连接」填写 BMC 地址、用户名、密码。自动模式下戴尔走 Web KVM，华为/超聚变走 HTML5。需要手动 VNC 时在连接方式中选择 VNC。</p>
-<h2>扫描</h2><p>顶栏「扫描网段」，输入 CIDR 后回车。结果逐台出现，凭据状态分为未知、默认、已保存、不可用。戴尔可在未登录时读取型号和 Service Tag。</p>
-<h2>顶栏与主题</h2><p>顶栏与窗格按钮使用图标，鼠标悬停显示名称；主题（自动/日间/夜间）切换立即全应用生效，无需重启。</p><h2>窗格/聚焦</h2><p>所有厂商的窗格都只显示 KVM 画面本体（工具栏/状态栏隐藏，按原比例、上边缘对齐缩放，左右保留白边）；单台设备自动聚焦；网格模式提供 2×2、3×2（2 行 3 列）、3×3、4×3 四种布局，新增/关闭窗格时按数量自动匹配（1 聚焦，2–4→2×2，5–6→3×2，7–9→3×3，10–12→4×3）；窗格大小固定，画面按原比例完整显示不裁切、尽量放大；Ctrl+Shift+←/→ 移动选中窗格并显示蓝色外框，聚焦模式下切换会话。</p>
-<p>浪潮/AMI 固件同一浏览器会话只允许一个标签页，所以「Web」窗格使用独立临时会话自动登录，可正常打开管理界面。</p><h2>快速连接</h2><p>Ctrl+Shift+T 打开，搜索会话和历史；↑/↓ 选择，Enter 打开，Delete 删除。</p>
-<h2>刷新页面</h2><p>顶栏与窗格里的「刷新」只作用于管理网页，且是彻底重来：关闭旧网页视图、清掉该窗格的 Cookie 与登录状态，再重新打开并自动登录，控制台会话不受影响；控制台请用「重连」。</p><h2>文本、广播、媒体、电源、刷新、重连</h2><p>所有面板都支持勾选目标。文本预设点击直接发送；广播仅同步普通按键；虚拟媒体支持网页上传和 Redfish；电源与重连均有二次确认；重置连接会清除本机凭据、Cookie 和缓存。</p>
-<h2>CLI 终端</h2><p>顶栏「终端」沿用当前勾选目标，选择 <code>racadm</code> 或 <code>ipmitool</code> 批量执行命令，输出按主机分段显示。Windows 安装包已内置两个工具。</p>
-<h2>下载</h2><p>下载统一保存到系统下载目录下的 <code>KVM-Console</code> 文件夹，顶栏圆环显示进度，点击打开下载管理。</p>
-<h2>常见问题</h2><p>戴尔 iDRAC 3.x 的 Web 查看器依赖独立弹窗，内嵌失败时请升级固件或使用 VNC；华为/超聚变 iBMC 直接进入 HTML5 控制台，JNLP 会被阻止并自动切回 HTML5，若提示没有 HTML5 控制台说明该固件仅有 Java KVM（请升级固件或用 VNC）；快捷键只在应用前台生效。</p>
-<hr><p>版本 2.3.13 · 2026-11-30</p>
+<h2>1. 安装与启动</h2>
+<h3>Linux（Arch）</h3>
+<pre><code class="language-bash">sudo pacman -U kvm-console-2.3.14-1-x86_64.pkg.tar.zst
+kvm-console
+</code></pre>
+<p>依赖系统 Electron 与 <code>ws</code>，安装包本身很小。</p>
+<h3>Windows</h3>
+<ul>
+<li>安装版：<code>KVM-Console-&lt;版本&gt;-win-x64-setup.exe</code></li>
+<li>免安装版：<code>KVM-Console-&lt;版本&gt;-win-x64-portable.exe</code></li>
+</ul>
+<p>首次启动会创建配置目录：</p>
+<ul>
+<li>Linux：<code>~/.config/kvm-console/</code></li>
+<li>Windows：<code>%APPDATA%\kvm-console\</code></li>
+</ul>
+<h2>2. 首次设置</h2>
+<p>打开「设置」可调整：</p>
+<ul>
+<li>语言：自动 / 中文 / English，切换后界面自动刷新；</li>
+<li>主题：自动 / 日间 / 夜间；</li>
+<li>快捷键：所有功能按钮均可单独绑定；</li>
+<li>自动模式跟随 KDE 的 <code>kdeglobals</code>，桌面主题切换后自动更新。</li>
+</ul>
+<h2>3. 连接 BMC</h2>
+<ol>
+<li>点击顶栏「连接」；</li>
+<li>填写 BMC 地址、用户名、密码；</li>
+<li>厂商可选自动识别；</li>
+<li>连接方式：</li>
+<li>自动：戴尔走 Web KVM，华为/超聚变走 HTML5；</li>
+<li>Web 控制台：强制网页控制台；</li>
+<li>VNC：手动启用厂商 VNC（戴尔会占用虚拟控制台，Web KVM 将被阻止）。</li>
+</ol>
+<p>连接成功后连接面板会自动关闭。</p>
+<h2>4. 扫描网段</h2>
+<ul>
+<li>顶栏「扫描网段」，输入 CIDR 后按回车开始；</li>
+<li>扫描结果逐台出现；</li>
+<li>凭据状态分四种：</li>
+<li><code>未 知</code>：Redfish 可达但没有可用凭据；</li>
+<li><code>默 认</code>：默认凭据认证成功；</li>
+<li><code>已保存</code>：历史凭据认证成功；</li>
+<li><code>不可用</code>：没有带外/Redfish。</li>
+<li>戴尔会额外读取 <code>SystemModelName</code>，未登录也能显示型号和 Service Tag；</li>
+<li>「连接」默认 Web，「VNC」为手动 VNC。</li>
+</ul>
+<h2>4.1 顶栏与主题</h2>
+<ul>
+<li>顶栏与窗格操作按钮改为图标，鼠标悬停显示名称，界面更紧凑；</li>
+<li>主题（自动/日间/夜间）切换立即生效，包括停靠面板、窗格圆角底色，<strong>以及 KVM 画面四周的留边</strong>（夜间跟随深色底、日间跟随浅色底），无需重启应用；</li>
+<li>点击面板与其按钮以外的任何位置（画面、标签栏、顶栏空白）都会自动收起面板。</li>
+</ul>
+<h2>5. 窗格与聚焦</h2>
+<ul>
+<li>单台设备默认聚焦模式；</li>
+<li>点击布局按钮或手动切换后进入网格，提供 2×2、3×2（2 行 3 列）、3×3、4×3 四种布局；</li>
+<li>新增或关闭窗格时按窗格数量自动匹配布局：1 个聚焦，2–4 个 2×2，5–6 个 3×2，7–9 个 3×3，10–12 个 4×3；</li>
+<li>窗格大小固定，只显示 KVM 画面本体（华为/超聚变、戴尔、浪潮/AMI 一致）：厂商的工具栏、状态栏等按钮全部隐藏，画面按原比例、上边缘对齐窗格顶部缩放，左右不足处留边（颜色跟随主题），尽量放大且不裁切；</li>
+<li>标签左侧两颗指示灯上下排列：上面是连接状态，下面是 BMC 上报的机器健康（绿=正常、黄=告警/轻微告警、红=严重，灰=读不到），每 4 秒刷新，悬停可看具体告警数；</li>
+<li>网格模式下 <code>Ctrl+Shift+←/→</code> 移动选中窗格，蓝色外框高亮；</li>
+<li>聚焦模式下相同快捷键切换上一个/下一个会话；</li>
+<li>「设置 → 切换聚焦/窗格」可绑定一个键在两种模式间切换。</li>
+</ul>
+<h2>6. 快速连接</h2>
+<p>快捷键 <code>Ctrl+Shift+T</code>，或顶栏「快速连接」。</p>
+<ul>
+<li>搜索主机名、IP、型号、SN、厂商；</li>
+<li>打开的会话和历史记录一起列出；</li>
+<li>↑/↓ 选择，Enter 打开/聚焦，Delete 删除；</li>
+<li>每项右侧 <code>×</code> 也可删除；</li>
+<li>历史记录在输入框下方统一展示。</li>
+</ul>
+<h2>7. 文本与快捷键</h2>
+<p>顶栏「文本/快捷键」：</p>
+<ul>
+<li>输入文本后发送到勾选目标；</li>
+<li>文本预设点击即发送；</li>
+<li>预设可添加、删除，内置 <code>Admin@9000</code>；</li>
+<li>特殊键：Ctrl+Alt+Del、F2、F12、Esc 等；</li>
+<li>自定义快捷键：填名称（可留空）→ 点「录制按键」→ 直接按下要发送的组合键（Esc 取消），即生成一个快捷键胶囊；点击即发送到勾选目标，带 <code>×</code> 可删除，重复组合会被拒绝；</li>
+<li>输入支持大小写和符号（<code>@</code> 等按 Shift 组合发送）。</li>
+</ul>
+<h2>8. 广播</h2>
+<p>顶栏「广播」：</p>
+<ul>
+<li>勾选接收广播的目标；</li>
+<li>「启用广播」后，普通按键和 Shift 组合同步到目标；</li>
+<li>Ctrl/Alt/Meta 组合不会广播；</li>
+<li>目标选择与其他面板一致（全选/清除/重置）。</li>
+</ul>
+<h2>9. 虚拟媒体</h2>
+<ul>
+<li>选择 ISO 后挂载到勾选目标；</li>
+<li>华为/超聚变走 BMC 网页本地上传，戴尔走 Redfish；</li>
+<li>面板显示已挂载文件名；</li>
+<li>卸载时优先调用网页控制台弹出。</li>
+</ul>
+<h2>10. 电源</h2>
+<p>所有电源操作都需要二次确认：</p>
+<ul>
+<li>开机 / 软关机 / 强制关机 / 软重启 / 强制重启 / NMI；</li>
+<li>确认窗口显示操作、台数、目标 IP 和 SN；</li>
+<li>确认后才发送。</li>
+</ul>
+<h2>11. 刷新页面（仅管理网页）</h2>
+<p>顶栏「刷新」或窗格内的「刷新」按钮：</p>
+<ul>
+<li>只在显示管理网页时可用（窗格内的刷新按钮仅此时出现）；</li>
+<li>刷新是彻底重来：关闭旧的网页视图、清掉该窗格的 Cookie / 本地存储 / 登录状态，再重新打开并自动重新登录，控制台会话不受影响；</li>
+<li>控制台不走刷新，请用「重连」；</li>
+</ul>
+<h2>11.1 浪潮 / AMI 的 Web 页面</h2>
+<p>AMI MegaRAC 同一浏览器会话只允许一个标签页：直接在新标签打开会被固件重定向到 <code>blank.html</code>。因此「Web」窗格使用独立的临时会话并自动登录，可以正常打开管理界面（信息、日志、远程控制等）。</p>
+<h2>12. 重连与重置</h2>
+<p>顶栏「重连」：</p>
+<ul>
+<li>勾选目标后「重连选中」；</li>
+<li>同样需要二次确认；</li>
+<li>「重置连接」清除本机保存的凭据、Cookie、VNC/许可缓存并关闭会话，保留设备历史记录。</li>
+</ul>
+<h2>13. CLI 终端</h2>
+<p>顶栏「终端」打开后，会沿用当前勾选的目标：</p>
+<ul>
+<li>选择 <code>racadm</code> 或 <code>ipmitool</code>，输入命令后逐台执行；</li>
+<li>输出按主机分段显示，失败的主机会标出退出码和错误信息；</li>
+<li>Windows 安装包已内置两个工具；Linux 使用系统的 <code>racadm</code> / <code>ipmitool</code>。</li>
+</ul>
+<h2>14. 下载</h2>
+<p>BMC 页面触发的下载：</p>
+<ul>
+<li>统一保存到系统下载目录下的 <code>KVM-Console</code> 文件夹，不再按 SN 建子目录；</li>
+<li>顶栏圆形下载按钮始终显示，下载时圆环进度，点击打开下载管理；</li>
+<li>顶栏右侧小圆环显示进度，完成显示 ✓，失败显示 !。</li>
+</ul>
+<h2>15. 常见问题</h2>
+<h3>戴尔 Web KVM 打不开</h3>
+<ul>
+<li>iDRAC 3.x 的查看器依赖独立弹窗，内嵌可能失败；</li>
+<li>可升级 iDRAC 固件，或在连接时选择 VNC；</li>
+<li>同一台机器不要同时开 VNC 和 Web 控制台。</li>
+</ul>
+<h3>华为 iBMC 弹 kvm.jnlp</h3>
+<ul>
+<li>华为 / 超聚变 iBMC 一律直接进入 HTML5 控制台（<code>/#/kvm_h5</code>），并确认画面已经出现；</li>
+<li>该路由不可用时会点主页「开始」菜单里的 HTML5 入口，主页把 Java 排在前面也不会误点；</li>
+<li>应用会阻止 JNLP 下载，并自动切回 HTML5；</li>
+<li>若提示「该 iBMC 未提供 HTML5 控制台」，说明该固件只有 Java KVM：请升级 iBMC 固件，或在连接页改用 VNC；</li>
+<li>自动登录失败时手动登录，登录成功后应用会自动进入 HTML5。</li>
+</ul>
+<h3>凭据显示未知/不可用</h3>
+<ul>
+<li>未知：带外可达但没有默认或历史凭据；</li>
+<li>不可用：该地址没有 Redfish/带外能力；</li>
+<li>可在连接页手动填写凭据。</li>
+</ul>
+<h3>浪潮 / AMI 的键鼠没反应</h3>
+<ul>
+<li>该固件只给「完全权限」的客户端转发键盘和鼠标，应用会自动申请一次；若别人正占用控制台，需对方在弹窗里同意；</li>
+<li>应用会持续保持一个隐藏输入框的焦点（固件用它采集按键），所以点完画面后键盘依然可用；</li>
+<li>鼠标模式未知时会自动切到绝对模式；若光标仍不跟手，可在固件工具栏的「Mouse」菜单里手动选一次 Absolute Mouse Mode。</li>
+</ul>
+<h3>快捷键无响应</h3>
+<ul>
+<li>快捷键只在应用前台生效；</li>
+<li>如某个组合被系统占用，可在设置里改绑；</li>
+<li>关闭最后一个标签后焦点会回到主界面。</li>
+</ul>
+<hr />
+<p>版本：2.3.14<br />
+发布日期：2026-12-01</p>
 </body></html>
