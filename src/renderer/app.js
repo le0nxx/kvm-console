@@ -1629,6 +1629,84 @@ function saveTextPresets(list) {
   renderTextPresets();
 }
 
+const COMBO_KEY = 'kvm-custom-combos';
+
+/** Custom key combinations the user recorded, sent to the selected consoles. */
+function customCombos() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COMBO_KEY) || 'null');
+    if (Array.isArray(raw)) {
+      return raw.filter(
+        (c) => c && typeof c.label === 'string' && c.label.trim() && Array.isArray(c.keys) && c.keys.length,
+      );
+    }
+  } catch {
+    /* ignore */
+  }
+  return [];
+}
+
+function saveCustomCombos(list) {
+  localStorage.setItem(COMBO_KEY, JSON.stringify(list.slice(0, 40)));
+  renderCustomCombos();
+}
+
+const COMBO_NAMED = {
+  ' ': 'Space',
+  spacebar: 'Space',
+  esc: 'Escape',
+  del: 'Delete',
+  ins: 'Insert',
+  return: 'Enter',
+  up: 'ArrowUp',
+  down: 'ArrowDown',
+  left: 'ArrowLeft',
+  right: 'ArrowRight',
+  pgup: 'PageUp',
+  pgdn: 'PageDown',
+  plus: '+',
+};
+
+/** Turn a real key press into the [modifiers…, key] list the consoles want. */
+function comboFromEvent(e) {
+  if (/^(control|shift|alt|meta|os)$/i.test(e.key)) return null;
+  const mods = [];
+  if (e.ctrlKey) mods.push('control');
+  if (e.altKey) mods.push('alt');
+  if (e.shiftKey) mods.push('shift');
+  if (e.metaKey) mods.push('meta');
+  let key = e.key;
+  if (key === 'Unidentified' && e.code) {
+    if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3).toLowerCase();
+    else if (/^Digit[0-9]$/.test(e.code)) key = e.code.slice(5);
+    else if (/^F\d{1,2}$/.test(e.code)) key = e.code;
+  }
+  if (!key) return null;
+  if (key.length === 1) key = key.toLowerCase();
+  key = COMBO_NAMED[key.toLowerCase()] || key;
+  return [...mods, key];
+}
+
+function comboLabel(keys) {
+  const names = { control: 'Ctrl', meta: 'Win', alt: 'Alt', shift: 'Shift' };
+  return keys.map((k) => names[k] || k).join('+');
+}
+
+function renderCustomCombos() {
+  const box = el('dock-custom');
+  if (!box) return;
+  const list = customCombos();
+  box.innerHTML =
+    list
+      .map(
+        (c, i) => `<span class="preset-chip combo-chip">
+        <button class="preset-use" data-combo-i="${i}" title="${esc(t('点击发送'))}">${esc(c.label)}</button>
+        <button class="preset-del" data-combo-del="${i}" title="${esc(t('删除这个快捷键'))}">×</button>
+      </span>`,
+      )
+      .join('') || `<span class="muted small">${esc(t('还没有自定义快捷键，点“录制按键”添加'))}</span>`;
+}
+
 async function sendDockText(text) {
   const ids = dockIds();
   if (!ids.length) return toast('先勾选至少一台服务器', 'err');
@@ -1838,6 +1916,66 @@ function bindSheets() {
     syncBroadcastTargets();
   });
   renderTextPresets();
+  renderCustomCombos();
+  let recording = false;
+  const recordBtn = el('combo-record');
+  const stopRecording = () => {
+    recording = false;
+    recordBtn.classList.remove('on');
+    recordBtn.textContent = t('录制按键');
+  };
+  const onRecordKey = (e) => {
+    if (!recording) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      stopRecording();
+      return;
+    }
+    const keys = comboFromEvent(e);
+    if (!keys) return;
+    const typed = el('combo-name').value.trim();
+    const list = customCombos();
+    const label = typed || comboLabel(keys);
+    if (list.some((c) => c.keys.join('+') === keys.join('+'))) {
+      toast(t('该组合已存在'), 'err');
+      stopRecording();
+      return;
+    }
+    saveCustomCombos([...list, { label, keys }]);
+    el('combo-name').value = '';
+    stopRecording();
+    toast(`${t('已添加快捷键')} ${label}`, 'ok');
+  };
+  recordBtn.addEventListener('click', () => {
+    recording = !recording;
+    recordBtn.classList.toggle('on', recording);
+    recordBtn.textContent = recording ? t('请按下组合键…') : t('录制按键');
+    if (recording) toast(t('按下要发送的按键组合，Esc 取消'), 'ok');
+  });
+  window.addEventListener('keydown', onRecordKey, true);
+  el('dock-custom').addEventListener('click', async (e) => {
+    const use = e.target.closest('[data-combo-i]');
+    if (use) {
+      const combo = customCombos()[Number(use.dataset.comboI)];
+      if (!combo) return;
+      const ids = dockIds();
+      if (!ids.length) return toast(t('先勾选至少一台服务器'), 'err');
+      let ok = 0;
+      for (const id of ids) {
+        if (await api.combo(id, combo.keys)) ok += 1;
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      toast(`${t('已发送')} ${combo.label} ${t('到')} ${ok}/${ids.length} ${t('台')}`, ok === ids.length ? 'ok' : 'err');
+      return;
+    }
+    const del = e.target.closest('[data-combo-del]');
+    if (del) {
+      const list = customCombos();
+      list.splice(Number(del.dataset.comboDel), 1);
+      saveCustomCombos(list);
+    }
+  });
   el('preset-add').addEventListener('click', () => {
     const input = el('preset-input');
     const value = input.value.trim();

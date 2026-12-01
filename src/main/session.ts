@@ -358,6 +358,7 @@ export class KvmSession {
 
   private win: BaseWindow;
   private fitTimer?: NodeJS.Timeout;
+  private picturePaused = false;
   private lastFitW = 0;
   private lastFitH = 0;
   private lastRect?: Rect;
@@ -1733,7 +1734,8 @@ export class KvmSession {
     this.lastFitW = rect.width;
     this.lastFitH = rect.height;
     if (this.fitTimer) clearTimeout(this.fitTimer);
-    this.fitTimer = setTimeout(() => void this.applyFit(rect), 200);
+    // Short debounce: a pane switch has to look right immediately.
+    this.fitTimer = setTimeout(() => void this.applyFit(rect), 60);
   }
 
   /** Rounded pane frame injected into the embedded page (views cannot clip natively). */
@@ -1800,13 +1802,18 @@ export class KvmSession {
   private async fitConsolePicture(): Promise<boolean> {
     const wc = this.activeContents();
     if (wc.isDestroyed()) return false;
+    let zoomed = false;
     try {
-      wc.setZoomFactor(1);
+      if (Math.abs(wc.getZoomFactor() - 1) > 0.001) {
+        wc.setZoomFactor(1);
+        zoomed = true;
+      }
     } catch (err) {
       debugSession({ event: 'fit-picture-error', id: this.id, step: 'zoom', message: String(err) });
       return false;
     }
-    await sleep(30);
+    // Only a real zoom change needs the page to settle before measuring.
+    if (zoomed) await sleep(30);
     let frames: Electron.WebFrameMain[] = [];
     try {
       frames = [...wc.mainFrame.framesInSubtree];
@@ -2044,7 +2051,7 @@ export class KvmSession {
     const viewer = this.viewer;
     if (!viewer) return;
     const wc = viewer.webContents;
-    for (let attempt = 0; attempt < 24; attempt++) {
+    for (let attempt = 0; attempt < 12; attempt++) {
       await sleep(1500);
       if (this.disposed || wc.isDestroyed()) return;
       const state = await this.runIn<{ master: boolean; slave: boolean }>(
@@ -2218,6 +2225,7 @@ export class KvmSession {
 
   setVisible(visible: boolean, rect?: Rect): void {
     if (this.disposed) return;
+    if (this.visible !== visible) this.setPicturePaused(!visible);
     this.visible = visible;
     if (rect) this.lastBounds = rect;
     const b = (rect ?? this.lastBounds ?? this.hiddenBounds) as Rect;
@@ -2407,6 +2415,18 @@ export class KvmSession {
     } catch {
       return false;
     }
+  }
+
+  /** Off-screen panes keep their DOM quiet; only the visible one is swept. */
+  private setPicturePaused(paused: boolean): void {
+    if (this.picturePaused === paused) return;
+    this.picturePaused = paused;
+    const wc = this.activeContents();
+    if (wc.isDestroyed()) return;
+    const flag = paused ? 'true' : 'false';
+    void wc
+      .executeJavaScript(`(() => { window.__kvmPicturePause = ${flag}; return true; })()`, true)
+      .catch(() => undefined);
   }
 
   /**

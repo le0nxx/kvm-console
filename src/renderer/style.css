@@ -1024,6 +1024,11 @@ html[data-theme="light"] .toast.err { color: #b02a37; }
 .preset-chip .preset-use:hover { background: var(--hover); }
 .preset-chip .preset-del { border: 0; border-left: 1px solid var(--line-2); background: transparent; color: var(--muted-2); padding: 3px 6px; cursor: pointer; }
 .preset-chip .preset-del:hover { background: rgba(218, 68, 83, .18); color: var(--err); }
+
+/* custom key shortcuts: same chip look, with a recording state on the button */
+.preset-chip.combo-chip { border-style: solid; border-color: #2f5d3a; background: #0b1a12; color: #a9e7b6; }
+html[data-theme="light"] .preset-chip.combo-chip { background: #eaf7ee; color: #1a7f37; border-color: #b6dfc2; }
+#combo-record.on { border-color: #d9534f; color: #ffb3ae; box-shadow: 0 0 0 1px rgba(217, 83, 79, .35); }
 .preset-add { display: flex; gap: 6px; margin-bottom: 8px; }
 .preset-add input { flex: 1; min-width: 0; padding: 5px 7px; font-size: 12px; }
 
