@@ -418,24 +418,47 @@ export function loginErrorTextScript(): string {
 export function dismissPostLoginScript(): string {
   return `(() => {
     ${HELPERS}
-    const wanted = [
+    // Firmware words these differently across versions; match the intent, and
+    // never touch a real password-change form.
+    const warn = /default password|initial password|password.{0,30}(default|initial)|change.{0,20}password|security risk|默认密码|初始密码|出厂密码|首次登录|修改密码|安全风险/i;
+    const later = [
       /^change\\s*later$/i,
-      /^do not show (this )?again$/i,
-      /^remind me later$/i,
-      /^later$/i,
-      /^稍后$/,
-      /^以后再说$/,
-      /^暂不(修改|处理)?$/,
-      /^不再提示$/
+      /later/i,
+      /^(do not|don.t) show (this )?again$/i,
+      /^remind me (later|next time)$/i,
+      /稍后/,
+      /以后/,
+      /下次/,
+      /暂不/,
+      /(不|别|无需)再?提(示|醒)/
     ];
-    const els = [...document.querySelectorAll('button,a,[role=button],span,div')]
+    const generic = /^(ok|i understand|got it|continue|close|cancel|确定|知道了|我已知晓|关闭|取消|继续)$/i;
+    const unsafe = [/change password/i, /^设置/, /^保存/, /^提交/];
+    const hasPasswordField = (el) => {
+      let p = el;
+      for (let d = 0; d < 6 && p; d++, p = p.parentElement) {
+        if (p.querySelector && p.querySelector('input[type=password]')) return true;
+      }
+      return false;
+    };
+    const warnNearby = (el) => {
+      let p = el;
+      for (let d = 0; d < 6 && p; d++, p = p.parentElement) {
+        if (warn.test((p.innerText || '').slice(0, 600))) return true;
+      }
+      return false;
+    };
+    const pick = [...document.querySelectorAll('button,a,[role=button],label')]
       .filter((el) => __vis(el))
       .map((el) => ({ el, text: __text(el) }))
-      .filter((x) => x.text.length < 30 && wanted.some((re) => re.test(x.text)));
-    if (!els.length) return null;
-    const el = els[0];
-    el.el.click();
-    return el.text;
+      .filter((x) => x.text.length > 0 && x.text.length < 30)
+      .filter((x) => !unsafe.some((re) => re.test(x.text)))
+      .filter((x) => later.some((re) => re.test(x.text)) || generic.test(x.text))
+      .filter((x) => warnNearby(x.el))
+      .filter((x) => !hasPasswordField(x.el));
+    if (!pick.length) return null;
+    pick[0].el.click();
+    return pick[0].text;
   })()`;
 }
 

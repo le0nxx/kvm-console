@@ -399,17 +399,19 @@ function installAccelerators(): void {
 }
 
 function setMode(next: UiMode, id: string | null = null): void {
+  // A stale or malformed request must not leave every pane hidden.
+  const safe: UiMode = next === 'focus' || next === 'grid' ? next : 'grid';
   const previousFocus = focusId;
-  mode = next;
-  focusId = next === 'focus' ? id : null;
-  if (next === 'grid') {
+  mode = safe;
+  focusId = safe === 'focus' ? id : null;
+  if (safe === 'grid') {
     const list = manager?.order() ?? [];
     const idx = list.findIndex((s) => s.id === previousFocus);
     gridSel = idx >= 0 ? idx : Math.min(gridSel, Math.max(0, list.length - 1));
   }
   applyLayout();
   schedulePush();
-  if (next === 'focus' && focusId) {
+  if (safe === 'focus' && focusId) {
     manager?.get(focusId)?.webContents.focus();
   }
 }
@@ -440,6 +442,20 @@ function syncAutoLayout(): void {
   }
 }
 
+let layoutGuard: NodeJS.Timeout | undefined;
+
+/** Cheap watchdog: a pane whose surface drifted or was detached gets repaired. */
+function startLayoutGuard(): void {
+  if (layoutGuard) clearInterval(layoutGuard);
+  layoutGuard = setInterval(() => {
+    if (!win || win.isDestroyed() || !manager) return;
+    const drifted = manager.order().filter((s) => s.layoutDrifted());
+    if (!drifted.length) return;
+    console.log('[layout] repairing', drifted.map((s) => s.device.host).join(','));
+    applyLayout();
+  }, 4000);
+}
+
 function applyLayout(): void {
   if (!manager || !win) return;
   const sessions = manager.order();
@@ -450,18 +466,23 @@ function applyLayout(): void {
     const rects = gridRects(gridArea, { ...layoutSpec, gap: 8, inset: 0 });
     if (gridSel >= sessions.length) gridSel = Math.max(0, sessions.length - 1);
     sessions.forEach((session, index) => {
-      const rect = rects[index];
-      if (!rect) {
-        session.setVisible(false);
-        session.setGridSelected(false);
-        return;
+      // One broken session must never abort the layout of the others.
+      try {
+        const rect = rects[index];
+        if (!rect) {
+          session.setVisible(false);
+          session.setGridSelected(false);
+          return;
+        }
+        const visible = GRID_VISIBLE.has(session.state) && !session.external;
+        session.setVisible(visible, rect);
+        session.setGridSelected(visible && index === gridSel);
+        // Whole console scaled to fit the pane (never cropped). With the side
+        // panel open we keep the existing zoom and simply clip.
+        if (visible && !toolsOpen) session.scheduleFit(rect);
+      } catch (err) {
+        console.log('[layout] session failed', session.device.host, err instanceof Error ? err.message : err);
       }
-      const visible = GRID_VISIBLE.has(session.state) && !session.external;
-      session.setVisible(visible, rect);
-      session.setGridSelected(visible && index === gridSel);
-      // Whole console scaled to fit the pane (never cropped). With the side
-      // panel open we keep the existing zoom and simply clip.
-      if (visible && !toolsOpen) session.scheduleFit(rect);
     });
     return;
   }
@@ -471,10 +492,14 @@ function applyLayout(): void {
       ? { ...area, width: Math.max(360, area.width - 720) }
       : area;
     for (const session of sessions) {
-      const visible = session.id === focusId && FOCUS_VISIBLE.has(session.state);
-      session.setGridSelected(false);
-      session.setVisible(visible, focusArea);
-      if (visible && !toolsOpen) session.scheduleFit(focusArea);
+      try {
+        const visible = session.id === focusId && FOCUS_VISIBLE.has(session.state);
+        session.setGridSelected(false);
+        session.setVisible(visible, focusArea);
+        if (visible && !toolsOpen) session.scheduleFit(focusArea);
+      } catch (err) {
+        console.log('[layout] session failed', session.device.host, err instanceof Error ? err.message : err);
+      }
     }
     return;
   }
@@ -837,6 +862,7 @@ async function createWindow(): Promise<void> {
     (wc) => wireConsoleContents(wc),
   );
   registerIpc();
+  startLayoutGuard();
   nativeTheme.on('updated', () => {
     darkCache = null;
     schedulePush();

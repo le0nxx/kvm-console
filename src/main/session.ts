@@ -376,6 +376,7 @@ export class KvmSession {
   private win: BaseWindow;
   private fitTimer?: NodeJS.Timeout;
   private picturePaused = false;
+  private expected?: { visible: boolean; rect: Rect };
   private backdrop = frameBackdrop;
   private healthPollTimer?: NodeJS.Timeout;
   private viewerInputTimer?: NodeJS.Timeout;
@@ -1404,11 +1405,42 @@ export class KvmSession {
     return { ok: false, port, message: `VNC 已配置但端口 ${port} 未监听` };
   }
 
+  /**
+   * Vendor security notices show up late and sometimes in a frame, so keep
+   * clicking "later" for a while instead of trying three times after login.
+   */
   private async dismissPostLogin(): Promise<void> {
-    for (let i = 0; i < 3; i++) {
-      const clicked = await this.run<string | null>(dismissPostLoginScript(), 3000);
-      if (!clicked) return;
-      await sleep(400);
+    const deadline = Date.now() + 45_000;
+    let quiet = 0;
+    while (Date.now() < deadline && !this.disposed) {
+      let clicked: string | null = null;
+      let frames: Electron.WebFrameMain[] = [];
+      try {
+        frames = [...this.view.webContents.mainFrame.framesInSubtree];
+      } catch {
+        frames = [this.view.webContents.mainFrame];
+      }
+      for (const frame of frames) {
+        try {
+          const hit = await frame.executeJavaScript(dismissPostLoginScript(), true);
+          if (hit) {
+            clicked = String(hit);
+            break;
+          }
+        } catch {
+          /* frame may be gone */
+        }
+      }
+      if (clicked) {
+        debugSession({ event: 'dismiss-notice', id: this.id, label: clicked });
+        quiet = 0;
+        await sleep(500);
+        continue;
+      }
+      quiet += 1;
+      // Nothing for ~12 s: the notice is not coming (or was already handled).
+      if (quiet >= 6) return;
+      await sleep(1500);
     }
   }
 
@@ -1640,6 +1672,9 @@ export class KvmSession {
       if (frame && frame.ok) {
         this.canvas = { w: Number(frame.w), h: Number(frame.h) };
         this.setState('ready', `${frame.w}×${frame.h}`);
+        // Firmware often raises its password-risk notice only once the
+        // console is up, so look again now that the page settled.
+        void this.dismissPostLogin();
         return;
       }
       await sleep(600);
@@ -2120,6 +2155,7 @@ export class KvmSession {
       /* ignore */
     }
     this.setState('ready', 'HTML5 控制台（内嵌）');
+    void this.dismissPostLogin();
     this.startViewerInputGuard();
     this.hooks.onUpdate(this);
     try {
@@ -2347,6 +2383,30 @@ export class KvmSession {
     if (changed) void this.fitConsolePicture();
   }
 
+  /** True when the on-screen surface no longer matches what the layout asked for. */
+  layoutDrifted(): boolean {
+    if (this.disposed || !this.expected) return false;
+    const { visible, rect } = this.expected;
+    const showWeb = this.webOpen && !!this.webView;
+    const showViewer = !showWeb && this.viewerActive;
+    const active = showWeb ? this.webView : showViewer ? this.viewer : this.view;
+    if (!active) return false;
+    try {
+      if (active.webContents.isDestroyed()) return true;
+      if (active.getVisible() !== visible) return true;
+      if (!visible) return false;
+      const b = active.getBounds();
+      return (
+        Math.abs(b.x - rect.x) > 1 ||
+        Math.abs(b.y - rect.y) > 1 ||
+        Math.abs(b.width - rect.width) > 1 ||
+        Math.abs(b.height - rect.height) > 1
+      );
+    } catch {
+      return true;
+    }
+  }
+
   setGridSelected(on: boolean): void {
     const views = [this.view, this.webView].filter(Boolean) as WebContentsView[];
     for (const v of views) {
@@ -2384,12 +2444,24 @@ export class KvmSession {
     this.visible = visible;
     if (rect) this.lastBounds = rect;
     const b = (rect ?? this.lastBounds ?? this.hiddenBounds) as Rect;
+    this.expected = { visible, rect: b };
     const hidden = { x: 0, y: 0, width: 1, height: 1 };
     // Exactly one surface is on screen: the vendor web UI when it was asked
     // for, otherwise the embedded console viewer, otherwise the console page.
     const showWeb = this.webOpen && !!this.webView;
     const showViewer = !showWeb && this.viewerActive;
     const active = showWeb ? this.webView : showViewer ? this.viewer : this.view;
+    // A view can drop out of the window (a torn-down session, a renderer that
+    // died); put it back so one broken pane cannot leave the others blank.
+    if (visible && active) {
+      try {
+        if (!this.win.contentView.children.includes(active)) {
+          this.win.contentView.addChildView(active);
+        }
+      } catch {
+        /* ignore */
+      }
+    }
     try {
       // Always apply every view: stale hidden ones would otherwise cover
       // other panes after a toggle.
