@@ -64,7 +64,7 @@ export interface ViewerSeed {
  * the pane. Returns the applied geometry, or null when the page has no
  * framebuffer yet (login page, dashboard, console still booting).
  */
-const CONSOLE_PICTURE_SCRIPT = `(() => {
+export const CONSOLE_PICTURE_SCRIPT = `(() => {
   if (!window.__kvmPictureHidden) window.__kvmPictureHidden = new Set();
   const hidden = window.__kvmPictureHidden;
   // Automation (virtual media) needs the vendor controls back for a moment.
@@ -81,12 +81,19 @@ const CONSOLE_PICTURE_SCRIPT = `(() => {
     const r = el.getBoundingClientRect();
     return r.width > 32 && r.height > 32 ? r.width * r.height : 0;
   };
-  const canvases = Array.from(document.querySelectorAll('canvas')).filter((el) => area(el) > 0);
-  const videos = Array.from(document.querySelectorAll('video')).filter((el) => area(el) > 0 && el.videoWidth > 0);
-  const candidates = canvases.concat(videos);
-  if (!candidates.length) return null;
-  candidates.sort((a, b) => area(b) - area(a));
-  const c = candidates[0];
+  // The framebuffer is pinned once found. Re-picking it by area on every sweep
+  // hands the slot to whatever the vendor re-exposed in the meantime (cursor
+  // canvases, restored toolbars) and the real picture gets hidden for good.
+  let c = window.__kvmPictureCanvas;
+  if (!c || !c.isConnected) {
+    const canvases = Array.from(document.querySelectorAll('canvas')).filter((el) => area(el) > 0);
+    const videos = Array.from(document.querySelectorAll('video')).filter((el) => area(el) > 0 && el.videoWidth > 0);
+    const candidates = canvases.concat(videos);
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => area(b) - area(a));
+    c = candidates[0];
+    window.__kvmPictureCanvas = c;
+  }
   c.style.transform = '';
   c.style.transformOrigin = '';
   const head = document.head || document.documentElement;
@@ -108,11 +115,13 @@ const CONSOLE_PICTURE_SCRIPT = `(() => {
     const parent = node.parentElement;
     if (!parent) break;
     for (const sibling of Array.from(parent.children)) {
-      if (sibling !== node) {
-        sibling.style.setProperty('display', 'none', 'important');
-        hidden.add(sibling);
-      }
+      if (sibling === node || sibling.contains(c)) continue;
+      sibling.style.setProperty('display', 'none', 'important');
+      hidden.add(sibling);
     }
+    // A sweep may have picked a wrong surface earlier in the session; make sure
+    // the pinned framebuffer's own containers are shown again.
+    parent.style.removeProperty('display');
     parent.style.setProperty('overflow', 'visible', 'important');
     parent.style.setProperty('padding', '0', 'important');
     parent.style.setProperty('margin', '0', 'important');
