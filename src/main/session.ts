@@ -1,4 +1,4 @@
-import { app, BaseWindow, WebContentsView, type BrowserWindow } from 'electron';
+import { app, BaseWindow, WebContentsView, session as electronSession, type BrowserWindow } from 'electron';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -1845,18 +1845,25 @@ export class KvmSession {
 
   /** Grid keyboard selection highlight, injected above the unmodified vendor page. */
   /**
-   * Reload the BMC management page. Consoles are deliberately excluded: their
-   * vendors break on an in-place reload (AMI: "H5Viewer window is reloaded"),
-   * and reopening them is what 重连 is for.
+   * 刷新 on the management page: kill the old web pane outright (view, cookies,
+   * login state) and open a fresh one that logs in again. Consoles are
+   * deliberately excluded — vendors break on an in-place reload (AMI: "H5Viewer
+   * window is reloaded") and reopening them is what 重连 is for.
    */
   async reloadView(): Promise<boolean> {
     if (this.disposed) return false;
     if (!this.webOpen || !this.webView || this.webView.webContents.isDestroyed()) return false;
+    await this.recreateWebView(true);
+    debugSession({ event: 'reload-web', id: this.id, url: this.safeWebUrl() });
+    return true;
+  }
+
+  private safeWebUrl(): string {
     try {
-      this.webView.webContents.reload();
-      return true;
+      const u = new URL(this.webView?.webContents.getURL() ?? '');
+      return `${u.origin}${u.pathname}`;
     } catch {
-      return false;
+      return '';
     }
   }
 
@@ -2531,13 +2538,25 @@ export class KvmSession {
     return { ok: Boolean(res?.ok), label: res?.label };
   }
 
-  ensureWebView(): WebContentsView {
+  /**
+   * The management page lives in its own throwaway cookie jar: it must not
+   * share the console's session (AMI then bounces a second tab to blank.html),
+   * and 刷新 has to be able to wipe it without logging the console out.
+   */
+  private webPartition(): string {
+    return `kvm-web-${this.id}`;
+  }
+
+  ensureWebView(opts: { load?: boolean } = {}): WebContentsView {
     if (!this.webView || this.webView.webContents.isDestroyed()) {
-      // AMI MegaRAC allows one browser session per cookie jar: opening its UI
-      // in a second tab (our web pane) trips "already a session is running in
-      // this browser" and redirects to blank.html. Give that family its own
-      // throwaway partition and log in again instead.
-      const partition = this.amiUi ? `kvm-web-${this.id}` : 'persist:kvm';
+      const partition = this.webPartition();
+      // BMC certificates are self-signed; every jar needs the same leniency as
+      // the console partition or the management page fails to load at all.
+      try {
+        electronSession.fromPartition(partition).setCertificateVerifyProc((_req, callback) => callback(0));
+      } catch {
+        /* older electron */
+      }
       this.webView = new WebContentsView({
         webPreferences: {
           partition,
@@ -2560,7 +2579,7 @@ export class KvmSession {
         /* ignore */
       }
       sessionsByWebContents.set(this.webView.webContents.id, this);
-      void this.loadWebHome();
+      if (opts.load !== false) void this.loadWebHome();
     }
     return this.webView;
   }
@@ -2568,14 +2587,6 @@ export class KvmSession {
   async loadWebHome(): Promise<void> {
     if (!this.webView) return;
     try {
-      if (this.device.vendor === 'dell') {
-        const current = this.view.webContents.getURL();
-        const m = /^(https?:\/\/[^/]+)\/restgui\/index\.html\?[^#]+/.exec(current);
-        if (m) {
-          await this.webView.webContents.loadURL(`${m[0]}#/`);
-          return;
-        }
-      }
       await this.webView.webContents.loadURL(this.baseUrl());
     } catch {
       /* keep whatever the BMC returned */
@@ -2593,7 +2604,9 @@ export class KvmSession {
   }
 
   /** Recreate the web pane with its own cookie jar (AMI single-tab policy). */
-  private async rebuildWebView(): Promise<void> {
+  /** Drop the web pane's view (and optionally its cookies/storage) and reopen it. */
+  private async recreateWebView(wipe: boolean): Promise<void> {
+    const partition = this.webPartition();
     const old = this.webView;
     this.webView = null;
     this.webLoginBusy = false;
@@ -2614,13 +2627,30 @@ export class KvmSession {
         /* ignore */
       }
     }
-    const view = this.ensureWebView();
+    if (wipe) {
+      // The jar is in-memory but keyed by name for the whole run, so the next
+      // view would inherit the old login unless we clear it here.
+      try {
+        const jar = electronSession.fromPartition(partition);
+        await jar.clearStorageData();
+        await jar.clearCache();
+        await jar.clearAuthCache();
+      } catch {
+        /* ignore */
+      }
+    }
+    const view = this.ensureWebView({ load: false });
     try {
       this.win.contentView.addChildView(view);
       this.setVisible(this.visible, this.lastBounds);
     } catch {
       /* ignore */
     }
+    await this.loadWebHome();
+  }
+
+  private async rebuildWebView(): Promise<void> {
+    await this.recreateWebView(false);
   }
 
   private async decorateWebFrame(): Promise<void> {
@@ -2713,109 +2743,115 @@ export class KvmSession {
     }
   }
 
+  /**
+   * Log the management page in. Vendor UIs differ in markup, but they all take
+   * a plain user/password form, so reuse the same resolver the console login
+   * uses instead of guessing at DevTools selectors.
+   */
   private async attemptWebLogin(): Promise<void> {
-    // Huawei/xFusion share the KVM login cookie, so their web view is already
-    // authenticated. Only iDRAC needs an explicit form login.
     if (!this.webView || this.webLoginBusy) return;
     this.webLoginBusy = true;
     const wc = this.webView.webContents;
-    const user = this.device.username || '';
-    const pass = this.password || '';
+    // Same credentials the console login resolved (device defaults included).
+    const user = this.loginUser || this.device.username || '';
+    const pass = this.loginPass || this.password || '';
+    const hasForm = async (): Promise<boolean> => {
+      let frames: Electron.WebFrameMain[] = [];
+      try {
+        frames = [...wc.mainFrame.framesInSubtree];
+      } catch {
+        frames = [wc.mainFrame];
+      }
+      for (const frame of frames) {
+        const found = await this.frameExec<boolean>(
+          frame,
+          `!![...document.querySelectorAll('input[type=password]')].find((e) => {
+             const r = e.getBoundingClientRect();
+             return r.width > 4 && r.height > 4;
+           })`,
+          1500,
+        );
+        if (found) return true;
+      }
+      return false;
+    };
     try {
       if (!user || !pass) return;
       let kickedSessions = false;
-      const dbg = wc.debugger;
-      try {
-        if (!dbg.isAttached()) dbg.attach('1.3');
-      } catch {
-        return;
-      }
-      await sleep(300);
-      for (let attempt = 0; attempt < 20; attempt++) {
-        const ready = await wc
-          .executeJavaScript(
-            `(() => {
-              const u = document.querySelector('#account, #userid, input[name="username"], #username');
-              const p = document.querySelector('#loginPwd, input[name="password"], #password');
-              const vis = (e) => e && e.getBoundingClientRect().width > 4;
-              return Boolean(vis(u) && vis(p));
-            })()`,
-            true,
-          )
-          .catch(() => false);
-        if (!ready) {
-          await sleep(350);
-          continue;
+      for (let attempt = 0; attempt < 12; attempt++) {
+        if (wc.isDestroyed()) return;
+        let frames: Electron.WebFrameMain[] = [];
+        try {
+          frames = [...wc.mainFrame.framesInSubtree];
+        } catch {
+          frames = [wc.mainFrame];
         }
-        const doc = await dbg.sendCommand('DOM.getDocument', { depth: -1, pierce: true });
-        const find = async (selectors: string[]) => {
-          for (const sel of selectors) {
-            const res = await dbg
-              .sendCommand('DOM.querySelector', { nodeId: doc.root.nodeId, selector: sel })
-              .catch(() => null);
-            if (res?.nodeId) return res.nodeId;
+        let submitted = false;
+        for (const frame of frames) {
+          const ready = await this.frameExec<boolean>(
+            frame,
+            `!![...document.querySelectorAll('input[type=password]')].find((e) => {
+               const r = e.getBoundingClientRect();
+               return r.width > 4 && r.height > 4;
+             })`,
+            1500,
+          );
+          if (!ready) continue;
+          // Frameworks (iDRAC9) ignore synthetic value changes, so type for
+          // real first and only fall back to setting values directly.
+          let filled: { user?: boolean; pw?: boolean } | null = null;
+          const prepared = await this.frameExec<{ ok: boolean; hasUser: boolean }>(
+            frame,
+            prepareLoginScript(),
+            2500,
+          );
+          if (prepared?.ok) {
+            try {
+              wc.focus();
+              if (prepared.hasUser) {
+                await this.frameExec(frame, focusFieldScript('user'), 1500);
+                await sleep(60);
+                wc.insertText(user);
+                await sleep(100);
+              }
+              await this.frameExec(frame, focusFieldScript('pw'), 1500);
+              await sleep(60);
+              wc.insertText(pass);
+              await sleep(120);
+              filled = await this.frameExec<{ user: boolean; pw: boolean }>(frame, filledStateScript(), 1500);
+            } catch {
+              filled = null;
+            }
           }
-          return 0;
-        };
-        const u = await find(['#account', '#userid', 'input[name="username"]', '#username', 'input[name="user"]']);
-        const p = await find(['#loginPwd', 'input[name="password"]', '#password', 'input[type="password"]']);
-        if (!u || !p) {
+          if (!filled?.pw || (prepared?.hasUser && !filled.user)) {
+            filled = await this.frameExec<{ user: boolean; pw: boolean }>(
+              frame,
+              fallbackFillScript(user, pass),
+              2500,
+            );
+          }
+          if (!filled?.pw) continue;
+          await this.frameExec(frame, submitLoginScript(), 2500);
+          submitted = true;
+          break;
+        }
+        if (!submitted) {
+          // No form yet: the SPA may still be rendering. Only stop once the
+          // page looks like the application rather than a login route.
+          const url = this.safeWebUrl();
+          const loginRoute = /login|start\.html|#\/login/i.test(url);
+          if (!(await hasForm())) {
+            if (!loginRoute) return;
+            debugSession({ event: 'web-login', id: this.id, attempt, stage: 'waiting', url });
+            await sleep(900);
+            continue;
+          }
+          debugSession({ event: 'web-login', id: this.id, attempt, stage: 'no-submit', url });
           await sleep(700);
           continue;
         }
-        const typeInto = async (nodeId: number, text: string) => {
-          text = text.trim();
-          await dbg.sendCommand('DOM.focus', { nodeId });
-          try {
-            const ok = await wc.executeJavaScript(
-              `(() => {
-                const el = document.activeElement;
-                if (!el || !('value' in el)) return false;
-                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-                if (!setter) return false;
-                setter.call(el, ${JSON.stringify(text)});
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
-                return el.value === ${JSON.stringify(text)};
-              })()`,
-              true,
-            );
-            if (ok) return;
-          } catch {
-            /* fall through to synthetic typing */
-          }
-          await dbg.sendCommand('Input.insertText', { text });
-        };
-        await typeInto(u, user);
-        await typeInto(p, pass);
-        await sleep(250);
-        const btn = await wc
-          .executeJavaScript(
-            `(() => {
-              const nodes = [...document.querySelectorAll('button,#btLogin,input[type=submit],[role=button]')];
-              const b = nodes.find((x) => /log\\s*in|sign\\s*in|登录|登陆/i.test(((x.innerText || x.value || '') + '').trim()));
-              if (!b) return null;
-              const r = b.getBoundingClientRect();
-              if (r.width < 4) return null;
-              return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
-            })()`,
-            true,
-          )
-          .catch(() => null);
-        if (btn) {
-          await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x: btn.x, y: btn.y, button: 'left', clickCount: 1 });
-          await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: btn.x, y: btn.y, button: 'left', clickCount: 1 });
-        } else {
-          await dbg.sendCommand('Input.dispatchKeyEvent', {
-            type: 'keyDown', key: 'Enter', code: 'Enter',
-            windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r',
-          });
-          await dbg.sendCommand('Input.dispatchKeyEvent', {
-            type: 'keyUp', key: 'Enter', code: 'Enter',
-            windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
-          });
-        }
-        await sleep(3000);
+        debugSession({ event: 'web-login', id: this.id, attempt, stage: 'submitted', url: this.safeWebUrl() });
+        await sleep(3200);
         if (!kickedSessions) {
           const body = await wc.executeJavaScript('document.body.innerText', true).catch(() => '');
           if (/RAC0218|maximum number of user sessions/i.test(body || '')) {
@@ -2835,10 +2871,7 @@ export class KvmSession {
             continue;
           }
         }
-        const still = await wc
-          .executeJavaScript(`Boolean(document.querySelector('input[type="password"]'))`, true)
-          .catch(() => false);
-        if (!still) return;
+        if (!(await hasForm())) return;
       }
     } catch {
       /* login is best effort */
