@@ -53,7 +53,7 @@ KVM Console 用**连接历史 + 网段扫描**代替设备台账，不强制命�
 ### Arch Linux
 
 ```bash
-sudo pacman -U kvm-console-2.3.10-1-x86_64.pkg.tar.zst
+sudo pacman -U kvm-console-2.3.11-1-x86_64.pkg.tar.zst
 kvm-console
 ```
 
@@ -172,7 +172,8 @@ docs/              使用文档与设计笔记
 构建安装包：
 
 ```bash
-# Arch
+# Arch（先由脚本生成只含运行文件的源码包，再打包）
+packaging/arch/make-src.sh
 cd packaging/arch && makepkg -f
 
 # Windows
