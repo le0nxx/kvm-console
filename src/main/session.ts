@@ -65,6 +65,7 @@ export interface ViewerSeed {
  * framebuffer yet (login page, dashboard, console still booting).
  */
 const CONSOLE_PICTURE_SCRIPT = `(() => {
+  const apply = () => {
   const area = (el) => {
     const r = el.getBoundingClientRect();
     return r.width > 32 && r.height > 32 ? r.width * r.height : 0;
@@ -106,6 +107,17 @@ const CONSOLE_PICTURE_SCRIPT = `(() => {
     parent.style.setProperty('box-shadow', 'none', 'important');
     node = parent;
   }
+  // Vendor leftovers that live in their own overlay rather than in a sibling
+  // of the canvas: iBMC's smoothing/quality slider is one of these.
+  for (const el of document.querySelectorAll('input[type=range]')) {
+    if (c.contains(el)) continue;
+    let box = el;
+    for (let depth = 0; depth < 3 && box && box.parentElement && box.parentElement !== document.body; depth++) {
+      box = box.parentElement;
+    }
+    const victim = box && box !== document.body && !box.contains(c) ? box : el;
+    victim.style.setProperty('display', 'none', 'important');
+  }
   const r = c.getBoundingClientRect();
   const nw = Math.max(1, Math.round(r.width));
   const nh = Math.max(1, Math.round(r.height));
@@ -120,6 +132,20 @@ const CONSOLE_PICTURE_SCRIPT = `(() => {
   c.style.transformOrigin = 'top left';
   c.style.transform = 'translate(' + dx + 'px,' + dy + 'px) scale(' + k + ')';
   return { nw, nh, w, h, k, availW, availH };
+  };
+  const result = apply();
+  // Vendor UIs build their toolbars lazily (iBMC renders a smoothing slider
+  // after the video starts), so keep sweeping the DOM while the console lives.
+  if (result && !window.__kvmPictureTimer) {
+    window.__kvmPictureTimer = setInterval(() => {
+      try {
+        apply();
+      } catch (e) {
+        /* page replaced the canvas; the next layout push re-runs the fit */
+      }
+    }, 1500);
+  }
+  return result;
 })()`;
 
 /** Resolves true when a TCP port accepts a connection within `timeoutMs`. */
@@ -2778,7 +2804,12 @@ export class KvmSession {
     try {
       if (!user || !pass) return;
       let kickedSessions = false;
-      for (let attempt = 0; attempt < 12; attempt++) {
+      // A fixed window: the SPA may render its form only after the router has
+      // settled, and judging by the URL alone skipped the login entirely.
+      const deadline = Date.now() + 30_000;
+      let attempts = 0;
+      while (Date.now() < deadline && !this.disposed) {
+        attempts += 1;
         if (wc.isDestroyed()) return;
         let frames: Electron.WebFrameMain[] = [];
         try {
@@ -2787,8 +2818,9 @@ export class KvmSession {
           frames = [wc.mainFrame];
         }
         let submitted = false;
+        let ready = false;
         for (const frame of frames) {
-          const ready = await this.frameExec<boolean>(
+          const hasFormHere = await this.frameExec<boolean>(
             frame,
             `!![...document.querySelectorAll('input[type=password]')].find((e) => {
                const r = e.getBoundingClientRect();
@@ -2796,7 +2828,8 @@ export class KvmSession {
              })`,
             1500,
           );
-          if (!ready) continue;
+          if (!hasFormHere) continue;
+          ready = true;
           // Frameworks (iDRAC9) ignore synthetic value changes, so type for
           // real first and only fall back to setting values directly.
           let filled: { user?: boolean; pw?: boolean } | null = null;
@@ -2836,21 +2869,19 @@ export class KvmSession {
           break;
         }
         if (!submitted) {
-          // No form yet: the SPA may still be rendering. Only stop once the
-          // page looks like the application rather than a login route.
-          const url = this.safeWebUrl();
-          const loginRoute = /login|start\.html|#\/login/i.test(url);
-          if (!(await hasForm())) {
-            if (!loginRoute) return;
-            debugSession({ event: 'web-login', id: this.id, attempt, stage: 'waiting', url });
-            await sleep(900);
-            continue;
-          }
-          debugSession({ event: 'web-login', id: this.id, attempt, stage: 'no-submit', url });
-          await sleep(700);
+          // No form (yet): keep watching until the window closes. A rendered
+          // form that we could not fill falls through here too.
+          debugSession({
+            event: 'web-login',
+            id: this.id,
+            attempt: attempts,
+            stage: ready ? 'no-submit' : 'waiting',
+            url: this.safeWebUrl(),
+          });
+          await sleep(800);
           continue;
         }
-        debugSession({ event: 'web-login', id: this.id, attempt, stage: 'submitted', url: this.safeWebUrl() });
+        debugSession({ event: 'web-login', id: this.id, attempt: attempts, stage: 'submitted', url: this.safeWebUrl() });
         await sleep(3200);
         if (!kickedSessions) {
           const body = await wc.executeJavaScript('document.body.innerText', true).catch(() => '');
