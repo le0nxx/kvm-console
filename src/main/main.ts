@@ -1212,10 +1212,16 @@ function registerIpc(): void {
     applyLayout();
   });
 
-  ipcMain.on('ui:theme', (_e, light: boolean) => {
+  ipcMain.on('ui:theme', (_e, light: boolean, mode?: string) => {
     const color = light ? '#f4f6fb' : '#07090f';
     setFrameBackdrop(color);
     for (const session of manager?.order() ?? []) session.applyFrameBackdrop(color);
+    // The dock/side panel is a second renderer with its own document: push the
+    // choice so the whole app flips without a restart.
+    const pick = mode === 'auto' || mode === 'light' || mode === 'dark' ? mode : light ? 'light' : 'dark';
+    for (const wc of [shellView?.webContents, panelView?.webContents]) {
+      if (wc && !wc.isDestroyed()) wc.send('theme:set', pick);
+    }
   });
 
   ipcMain.on('session:openViewer', (event, url: string) => {

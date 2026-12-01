@@ -1,4 +1,4 @@
-# KVM Console 2.3.11 使用说明
+# KVM Console 2.3.12 使用说明
 
 多路网页 KVM 控制台，支持华为/超聚变 iBMC、戴尔 iDRAC、浪潮 ISBMC 及通用 BMC。
 
@@ -7,7 +7,7 @@
 ### Linux（Arch）
 
 ```bash
-sudo pacman -U kvm-console-2.3.11-1-x86_64.pkg.tar.zst
+sudo pacman -U kvm-console-2.3.12-1-x86_64.pkg.tar.zst
 kvm-console
 ```
 
@@ -55,6 +55,11 @@ kvm-console
   - `不可用`：没有带外/Redfish。
 - 戴尔会额外读取 `SystemModelName`，未登录也能显示型号和 Service Tag；
 - 「连接」默认 Web，「VNC」为手动 VNC。
+
+## 4.1 顶栏与主题
+
+- 顶栏与窗格操作按钮改为图标，鼠标悬停显示名称，界面更紧凑；
+- 主题（自动/日间/夜间）切换立即生效，包括停靠面板与窗格圆角底色，无需重启应用。
 
 ## 5. 窗格与聚焦
 
@@ -110,13 +115,11 @@ kvm-console
 - 确认窗口显示操作、台数、目标 IP 和 SN；
 - 确认后才发送。
 
-## 11. 刷新页面
+## 11. 刷新页面（仅管理网页）
 
 顶栏「刷新」或窗格内的「刷新」按钮：
 
-- 普通 BMC 网页：重新加载当前窗格里的页面，保留登录状态；
-- AMI MegaRAC / 浪潮 ISBMC 的 HTML5 控制台：固件不支持就地刷新，应用会关闭旧查看器并在同一窗格重新拉起控制台；
-- 刚关闭的会话在 BMC 上会短暂保留，重新拉起时固件可能提示「Partial access privilege … master session is currently reconnecting」，点「Ok」即可，控制台已可用。
+- 只在显示管理网页时可用（窗格内的刷新按钮仅此时出现），重新加载并保留登录状态；控制台不走刷新，请用「重连」；
 
 ## 11.1 浪潮 / AMI 的 Web 页面
 
@@ -176,5 +179,5 @@ BMC 页面触发的下载：
 
 ---
 
-版本：2.3.11  
+版本：2.3.12  
 发布日期：2026-12-01

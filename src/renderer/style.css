@@ -89,11 +89,25 @@ body {
 
 /* ---------------- buttons ---------------- */
 .btn {
+  display: inline-flex; align-items: center; gap: 6px;
   background: #131d2e; color: #c8d6ea; border: 1px solid var(--line-2);
   padding: 6px 11px; border-radius: 6px; font-size: 12px; cursor: pointer;
   transition: border-color .12s, background .12s, color .12s;
   white-space: nowrap;
 }
+/* Icon-only buttons: the label lives in the tooltip, not in the bar. */
+.btn.icon-only { padding: 6px 8px; gap: 0; }
+.btn.tiny.icon-only { padding: 4px 6px; }
+.btn.icon-only .ico { width: 16px; height: 16px; }
+.btn.tiny.icon-only .ico { width: 14px; height: 14px; }
+
+/* One line-icon family for every button; inherits the theme colour. */
+.btn .ico { width: 15px; height: 15px; flex: none; opacity: .92; }
+.btn .ico.sm { width: 13px; height: 13px; }
+.btn.tiny { gap: 5px; }
+.btn:hover .ico { opacity: 1; }
+.chip .web { display: inline-flex; align-items: center; justify-content: center; padding: 1px 4px; }
+.chip .web .ico { width: 12px; height: 12px; }
 .btn:hover { border-color: #34507a; color: #e8f0ff; }
 .btn:active { transform: translateY(1px); }
 .btn.primary { background: linear-gradient(180deg, #2f6fe0, #2559b8); border-color: #2f6fe0; color: #fff; }

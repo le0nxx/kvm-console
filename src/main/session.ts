@@ -1845,95 +1845,18 @@ export class KvmSession {
 
   /** Grid keyboard selection highlight, injected above the unmodified vendor page. */
   /**
-   * Reload the page the pane is showing: the vendor web UI, an embedded
-   * console viewer, or the console page itself. Stays logged in.
+   * Reload the BMC management page. Consoles are deliberately excluded: their
+   * vendors break on an in-place reload (AMI: "H5Viewer window is reloaded"),
+   * and reopening them is what 重连 is for.
    */
   async reloadView(): Promise<boolean> {
     if (this.disposed) return false;
-    if (this.viewerActive) {
-      // The firmware refuses a plain reload ("H5Viewer window is reloaded.
-      // Kindly relaunch H5Viewer"), so drop the view and open it again from
-      // the still-logged-in dashboard.
-      this.dropViewer();
-      this.setState('kvm', '正在重新打开控制台');
-      // The BMC still counts the closed socket as a viewer for a while and
-      // refuses a second one, so wait for the slot before launching again.
-      await this.waitForViewerSlot();
-      // The dashboard remembers the popup it thinks it still owns; clear it so
-      // the quick launch runs instead of just warning that one is open.
-      await this.run(
-        `(() => {
-          try {
-            window.kvmWindow = undefined;
-            localStorage.removeItem('kvmLastTime');
-          } catch (e) {}
-          return true;
-        })()`,
-        1500,
-      );
-      const opened = await this.openKvm();
-      if (opened && this.viewerActive) {
-        await this.waitForFrame();
-        debugSession({ event: 'reload-viewer', id: this.id, mode: 'relaunch', state: this.state });
-        return true;
-      }
-      // The dashboard entry is stale or the slot stayed busy: reconnect.
-      debugSession({ event: 'reload-viewer', id: this.id, mode: 'restart', opened });
-      await this.start();
-      return this.state === 'ready';
-    }
-    const target = this.webOpen && this.webView ? this.webView.webContents : this.view.webContents;
-    if (!target || target.isDestroyed()) return false;
+    if (!this.webOpen || !this.webView || this.webView.webContents.isDestroyed()) return false;
     try {
-      target.reload();
+      this.webView.webContents.reload();
       return true;
     } catch {
       return false;
-    }
-  }
-
-  /** Wait until the BMC reports no other viewer for this web session. */
-  private async waitForViewerSlot(timeoutMs = 15000): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline && !this.disposed) {
-      const count = await this.run<number>(
-        `fetch('/api/settings/services', { credentials: 'include' })
-          .then((r) => (r.ok ? r.json() : []))
-          .then((list) => {
-            const kvm = (Array.isArray(list) ? list : []).find((s) => s && s.service_name === 'kvm');
-            return kvm && typeof kvm.viewer_count === 'number' ? kvm.viewer_count : 0;
-          })
-          .catch(() => 0)`,
-        2500,
-      ).catch(() => 0);
-      debugSession({ event: 'viewer-slot', id: this.id, count });
-      if (count === 0) return;
-      await sleep(1000);
-    }
-  }
-
-  /** Tear down the embedded viewer so the next open starts clean. */
-  private dropViewer(): void {
-    this.viewerActive = false;
-    this.viewerReady = false;
-    this.viewerSeed = undefined;
-    const viewer = this.viewer;
-    this.viewer = undefined;
-    if (!viewer) return;
-    try {
-      sessionsByWebContents.delete(viewer.webContents.id);
-    } catch {
-      /* ignore */
-    }
-    try {
-      this.win.contentView.removeChildView(viewer);
-    } catch {
-      /* ignore */
-    }
-    try {
-      viewer.webContents.close();
-    } catch {
-      /* ignore */
     }
   }
 
@@ -2088,7 +2011,7 @@ export class KvmSession {
 
   /** Update the corner-mask colour on already-loaded pages (theme switch). */
   applyFrameBackdrop(color = frameBackdrop): void {
-    for (const v of [this.view, this.webView]) {
+    for (const v of [this.view, this.webView, this.viewer]) {
       const wc = v?.webContents;
       if (!wc || wc.isDestroyed()) continue;
       void wc

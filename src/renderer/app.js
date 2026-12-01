@@ -55,7 +55,7 @@ function applyTheme() {
   if (next !== appliedTheme) {
     appliedTheme = next;
     document.documentElement.dataset.theme = next;
-    api.setTheme?.(light);
+    api.setTheme?.(light, themeMode);
   }
   const select = el('set-theme');
   if (select && select.value !== themeMode) select.value = themeMode;
@@ -240,9 +240,19 @@ function tickElapsed() {
 
 /* ------------------------------------------------------------------ boot */
 async function init() {
+  mountIcons();
   applyTheme();
   el('term-output').textContent = termPrompt();
   themeMedia.addEventListener('change', () => { if (themeMode === 'auto') applyTheme(); });
+  // The main window broadcasts theme changes its siblings (dock/side panel
+  // renderer) must follow live instead of on the next launch.
+  api.onTheme?.((mode) => {
+    if (mode !== themeMode) {
+      themeMode = mode;
+      localStorage.setItem(THEME_KEY, mode);
+    }
+    applyTheme();
+  });
   bindTopbar();
   bindSheets();
   renderDownloads();
@@ -406,7 +416,7 @@ function chipShell(s, i) {
       <span class="num">${i + 1}</span>
       <span class="dot ${s.state}"></span>
       <span class="who"><b>${esc(tabLabel(s))}</b><span class="host">${esc(s.host)}</span><span class="sn">SN：${esc(s.serial || '---')}</span></span>
-      <button class="web ${s.webOpen ? 'on' : ''}" data-web="${esc(s.id)}" title="带外 Web（免密打开）">Web</button>
+      <button class="web ${s.webOpen ? 'on' : ''}" data-web="${esc(s.id)}" title="带外 Web（免密打开）" aria-label="带外 Web（免密打开）">${icon('globe', 'ico sm')}</button>
       <span class="x" data-close="${esc(s.id)}" title="关闭标签">×</span>
     </div>`;
 }
@@ -444,6 +454,56 @@ function renderTabs() {
   });
 }
 
+/* ---------------------------------------------------------------- icons */
+/**
+ * One line-icon family (24px grid, 1.7px stroke, currentColor) so the buttons
+ * follow the active light/dark theme and stay recognisable at 14-15px.
+ */
+const ICON_PATHS = {
+  connect: '<path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0V7Z"/><path d="M12 16v5"/>',
+  quick: '<path d="M13 2 5 13h6l-1 9 8-11h-6l1-9Z"/>',
+  scan: '<circle cx="12" cy="12" r="2.2"/><path d="M12 4.5a7.5 7.5 0 0 1 7.5 7.5"/><path d="M12 7.8a4.2 4.2 0 0 1 4.2 4.2"/><path d="M4.5 12A7.5 7.5 0 0 0 12 19.5"/><path d="M7.8 12A4.2 4.2 0 0 0 12 16.2"/>',
+  reconnect: '<path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.7"/><path d="M20 4v4.7h-4.7"/><path d="M20 12a8 8 0 0 1-13.7 5.6L4 15.3"/><path d="M4 20v-4.7h4.7"/>',
+  reload: '<path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4.3V10h-5.7"/>',
+  keys: '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6 13.7h12"/>',
+  terminal: '<rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="m7 9.5 3 2.5-3 2.5"/><path d="M13 14.5h4"/>',
+  media: '<circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="2.4"/>',
+  broadcast: '<circle cx="12" cy="12" r="2"/><path d="M7.9 16.1a5.8 5.8 0 0 1 0-8.2M16.1 7.9a5.8 5.8 0 0 1 0 8.2"/><path d="M5 19a9.9 9.9 0 0 1 0-14M19 5a9.9 9.9 0 0 1 0 14"/>',
+  power: '<path d="M12 3.5v8.6"/><path d="M6.6 6.7a8 8 0 1 0 10.8 0"/>',
+  settings: '<path d="M4 7h9M18 7h2M4 17h5M13 17h7"/><circle cx="15.5" cy="7" r="2.1"/><circle cx="10.5" cy="17" r="2.1"/>',
+  open: '<path d="M4 9V4h5M20 15v5h-5M15 4h5v5M9 20H4v-5"/>',
+  monitor: '<rect x="2.5" y="4" width="19" height="12.5" rx="2"/><path d="M9 20h6M12 16.5V20"/>',
+  globe: '<circle cx="12" cy="12" r="8.6"/><path d="M3.4 12h17.2"/><path d="M12 3.4c2.4 2.6 3.6 5.5 3.6 8.6S14.4 18 12 20.6c-2.4-2.6-3.6-5.5-3.6-8.6S9.6 6 12 3.4Z"/>',
+  license: '<circle cx="8.6" cy="8.6" r="4.4"/><path d="m11.8 11.8 8 8M17.4 17.4l1.9-1.9M19.6 19.6l1.9-1.9"/>',
+};
+
+function icon(name, cls = 'ico') {
+  const path = ICON_PATHS[name];
+  if (!path) return '';
+  return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+}
+
+/** Prepend icons to the static top-bar buttons (labels stay for i18n). */
+function mountIcons() {
+  for (const node of document.querySelectorAll('[data-icon]')) {
+    const name = node.getAttribute('data-icon');
+    if (!name || node.querySelector(':scope > svg.ico')) continue;
+    node.insertAdjacentHTML('afterbegin', icon(name));
+  }
+}
+
+/** Reload is for the BMC management page only; consoles have 重连. */
+async function reloadWebPane(id) {
+  const s = sessions().find((x) => x.id === id);
+  if (!s) return;
+  if (!s.webOpen) {
+    toast(t('刷新只作用于管理网页，控制台请用重连'), 'warn', 2600);
+    return;
+  }
+  const ok = await api.reloadView(id);
+  if (!ok) toast(t('刷新失败，请稍后重试'), 'err', 2400);
+}
+
 /* ----------------------------------------------------------------- tiles */
 const TILE_ICON =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>';
@@ -465,12 +525,12 @@ function tileShell(s, i) {
         <div class="tile-art" aria-hidden="true">${TILE_ICON}</div>
         <div class="state"></div>
         <div class="actions">
-          <button class="btn tiny" data-act="reconnect" data-id="${esc(s.id)}">重连</button>
-          <button class="btn tiny" data-act="focus" data-id="${esc(s.id)}">打开</button>
-          <button class="btn tiny license hidden" data-act="license" data-id="${esc(s.id)}">导入许可</button>
-          <button class="btn tiny web" data-act="web" data-id="${esc(s.id)}">${s.webOpen ? 'KVM' : 'Web'}</button>
-          <button class="btn tiny reload" data-act="reload" data-id="${esc(s.id)}" title="刷新当前页面（保持登录）">刷新</button>
-          <button class="btn tiny console hidden" data-act="console" data-id="${esc(s.id)}">显示控制台</button>
+          <button class="btn tiny icon-only" data-act="reconnect" data-id="${esc(s.id)}" title="重连控制台" aria-label="重连控制台">${icon('reconnect', 'ico sm')}</button>
+          <button class="btn tiny icon-only" data-act="focus" data-id="${esc(s.id)}" title="打开窗格" aria-label="打开窗格">${icon('open', 'ico sm')}</button>
+          <button class="btn tiny icon-only license hidden" data-act="license" data-id="${esc(s.id)}" title="导入许可" aria-label="导入许可">${icon('license', 'ico sm')}</button>
+          <button class="btn tiny icon-only web" data-act="web" data-id="${esc(s.id)}" title="${s.webOpen ? '切回控制台' : '打开管理网页'}" aria-label="${s.webOpen ? '切回控制台' : '打开管理网页'}">${icon(s.webOpen ? 'monitor' : 'globe', 'ico sm')}</button>
+          <button class="btn tiny icon-only reload ${s.webOpen ? '' : 'hidden'}" data-act="reload" data-id="${esc(s.id)}" title="刷新管理网页（保持登录）" aria-label="刷新管理网页（保持登录）">${icon('reload', 'ico sm')}</button>
+          <button class="btn tiny icon-only console hidden" data-act="console" data-id="${esc(s.id)}" title="显示控制台" aria-label="显示控制台">${icon('monitor', 'ico sm')}</button>
         </div>
       </div>
     </div>`;
@@ -493,7 +553,14 @@ function updateTile(node, s) {
     st.innerHTML = `${spinner}${esc(s.detail || STATE_LABEL[s.state])}${elapsed}`;
   }
   const webBtn = node.querySelector('[data-act="web"]');
-  if (webBtn) webBtn.textContent = s.webOpen ? 'KVM' : 'Web';
+  if (webBtn) {
+    const label = s.webOpen ? '切回控制台' : '打开管理网页';
+    webBtn.innerHTML = icon(s.webOpen ? 'monitor' : 'globe', 'ico sm');
+    webBtn.setAttribute('title', label);
+    webBtn.setAttribute('aria-label', label);
+  }
+  const reloadBtn = node.querySelector('[data-act="reload"]');
+  if (reloadBtn) reloadBtn.classList.toggle('hidden', !s.webOpen);
   const lic = node.querySelector('[data-act="license"]');
   if (lic) lic.classList.toggle('hidden', !(s.license && s.license.state === 'failed'));
   const open = node.querySelector('[data-act="focus"]');
@@ -1324,7 +1391,7 @@ function bindTopbar() {
   el('btn-reload').addEventListener('click', () => {
     const list = sessions();
     const id = (state.mode === 'focus' && state.focusId) || list[0]?.id;
-    if (id) api.reloadView(id);
+    if (id) void reloadWebPane(id);
   });
   el('btn-empty-connect').addEventListener('click', () => openSide('connect'));
   el('btn-landing-scan').addEventListener('click', () => openSide('scan'));
@@ -1437,7 +1504,7 @@ function bindTopbar() {
       api.toggleWeb(btn.dataset.id);
     }
     if (btn.dataset.act === 'console') api.focusConsole(btn.dataset.id);
-    if (btn.dataset.act === 'reload') api.reloadView(btn.dataset.id);
+    if (btn.dataset.act === 'reload') void reloadWebPane(btn.dataset.id);
   });
 
   el('landing-recent').addEventListener('click', (e) => {
