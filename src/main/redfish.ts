@@ -12,6 +12,48 @@ export class RedfishError extends Error {
   }
 }
 
+export type HealthState = 'ok' | 'warn' | 'critical' | 'unknown';
+
+export interface HealthReading {
+  state: HealthState;
+  note: string;
+}
+
+/**
+ * Roll a ComputerSystem resource up into one health light: Redfish `Status`
+ * first, then the OEM alarm counters iBMC keeps next to it.
+ */
+export function healthFromSystem(system: unknown): HealthReading {
+  const sys = (system ?? {}) as Record<string, unknown>;
+  const status = (sys.Status ?? {}) as Record<string, unknown>;
+  const health = String(status.Health ?? '').toLowerCase();
+  const oem = (sys.Oem ?? {}) as Record<string, unknown>;
+  let critical = 0;
+  let major = 0;
+  let minor = 0;
+  for (const block of Object.values(oem)) {
+    if (!block || typeof block !== 'object') continue;
+    const summary = (block as Record<string, unknown>).HealthSummary as Record<string, unknown> | undefined;
+    if (!summary) continue;
+    critical += Number(summary.CriticalAlarmCount ?? 0) || 0;
+    major += Number(summary.MajorAlarmCount ?? 0) || 0;
+    minor += Number(summary.MinorAlarmCount ?? 0) || 0;
+  }
+  const counts = [
+    critical ? `${critical} critical` : '',
+    major ? `${major} major` : '',
+    minor ? `${minor} minor` : '',
+  ].filter(Boolean).join(', ');
+  if (health === 'critical' || critical || major) {
+    return { state: 'critical', note: counts || 'Status.Health: Critical' };
+  }
+  if (health === 'warning' || minor) {
+    return { state: 'warn', note: counts || 'Status.Health: Warning' };
+  }
+  if (health === 'ok') return { state: 'ok', note: counts || 'Status.Health: OK' };
+  return { state: 'unknown', note: health ? `Status.Health: ${health}` : '' };
+}
+
 /**
  * Server model. iBMC leaves `Systems/1.Model` empty on some firmware builds but
  * still publishes the product name in its OEM block.

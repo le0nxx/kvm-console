@@ -90,6 +90,8 @@ export interface DownloadEvent {
   error?: string;
 }
 
+export type HealthState = 'ok' | 'warn' | 'critical' | 'unknown';
+
 export interface SessionSnapshot {
   id: string;
   name: string;
@@ -105,6 +107,9 @@ export interface SessionSnapshot {
   external?: boolean;
   webOpen?: boolean;
   canvas?: { w: number; h: number };
+  /** machine health reported by the BMC, refreshed while the tab is open */
+  health?: HealthState;
+  healthNote?: string;
   /** when the current connect attempt began, for the elapsed-time readout */
   startedAt?: number;
 }

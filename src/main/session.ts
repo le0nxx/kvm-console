@@ -2,12 +2,24 @@ import { app, BaseWindow, WebContentsView, session as electronSession, type Brow
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import type { Device, DownloadEvent, Rect, SessionSnapshot, SessionState } from './types';
+import type {
+  Device,
+  DownloadEvent,
+  HealthState,
+  Rect,
+  SessionSnapshot,
+  SessionState,
+} from './types';
 import { VENDORS } from './store';
 import { fitScale } from './layout';
 import { clearDellSessions } from './dell-session';
 import { ensureDellVnc } from './dell-vnc';
-import { RedfishClient, type RedfishCollection, serverModel } from './redfish';
+import {
+  RedfishClient,
+  type RedfishCollection,
+  healthFromSystem,
+  serverModel,
+} from './redfish';
 import type { VncBridge } from './vnc';
 import {
   consentScript,
@@ -361,6 +373,12 @@ export class KvmSession {
   private win: BaseWindow;
   private fitTimer?: NodeJS.Timeout;
   private picturePaused = false;
+  private healthPollTimer?: NodeJS.Timeout;
+  private viewerInputTimer?: NodeJS.Timeout;
+  private healthClient?: RedfishClient;
+  private healthSystemPath?: string | null;
+  private healthState: HealthState = 'unknown';
+  private healthNote = '';
   private lastFitW = 0;
   private lastFitH = 0;
   private lastRect?: Rect;
@@ -1629,6 +1647,53 @@ export class KvmSession {
     this.stopHealth();
     void this.learnIdentity();
     this.healthTimer = setInterval(() => void this.healthCheck(), 12000);
+    this.startHealthPoll();
+  }
+
+  /** Machine health straight from the BMC: one Redfish read every few seconds. */
+  private startHealthPoll(): void {
+    if (this.healthPollTimer) return;
+    void this.pollMachineHealth();
+    this.healthPollTimer = setInterval(() => void this.pollMachineHealth(), 4000);
+  }
+
+  private stopHealthPoll(): void {
+    if (this.healthPollTimer) clearInterval(this.healthPollTimer);
+    this.healthPollTimer = undefined;
+  }
+
+  private async pollMachineHealth(): Promise<void> {
+    if (this.disposed) return;
+    try {
+      const client = this.redfishClient();
+      if (!this.healthSystemPath) {
+        // Discovery is several requests; only the first poll pays for it.
+        this.healthSystemPath = (await client.discover()).system ?? null;
+        if (!this.healthSystemPath) return;
+      }
+      const system = await client.getJson<Record<string, unknown>>(this.healthSystemPath);
+      const reading = healthFromSystem(system);
+      if (reading.state === this.healthState && reading.note === this.healthNote) return;
+      this.healthState = reading.state;
+      this.healthNote = reading.note;
+      this.hooks.onUpdate(this);
+    } catch {
+      if (this.healthState === 'unknown') return;
+      this.healthState = 'unknown';
+      this.healthNote = 'BMC 未返回健康状态';
+      this.hooks.onUpdate(this);
+    }
+  }
+
+  private redfishClient(): RedfishClient {
+    if (!this.healthClient) {
+      this.healthClient = new RedfishClient(
+        `${this.device.scheme}://${this.device.host}:${this.device.port}`,
+        this.device.username,
+        this.password,
+      );
+    }
+    return this.healthClient;
   }
 
   /** Read model/SN from Redfish once the console is up, so future scans show the real model. */
@@ -1685,6 +1750,7 @@ export class KvmSession {
   }
 
   private stopHealth(): void {
+    this.stopHealthPoll();
     if (this.healthTimer) clearInterval(this.healthTimer);
     this.healthTimer = undefined;
   }
@@ -2035,7 +2101,7 @@ export class KvmSession {
       /* ignore */
     }
     this.setState('ready', 'HTML5 控制台（内嵌）');
-    void this.prepareViewerInput();
+    this.startViewerInputGuard();
     this.hooks.onUpdate(this);
     try {
       await viewer.webContents.loadURL(target.toString());
@@ -2049,56 +2115,81 @@ export class KvmSession {
    * reads keys from a textbox it shows on demand. Claim access and keep that
    * textbox usable so an embedded console behaves like the firmware's popup.
    */
-  private async prepareViewerInput(): Promise<void> {
+  /**
+   * AMI only forwards keyboard/mouse for the client holding full access, and it
+   * reads keys from a hidden textbox. Both can be lost later (a click moves
+   * focus off that textbox, a reconnect lands us as a slave), so this runs as a
+   * watchdog for as long as the console is open instead of a one-off setup.
+   */
+  private startViewerInputGuard(): void {
     const viewer = this.viewer;
     if (!viewer) return;
     const wc = viewer.webContents;
-    for (let attempt = 0; attempt < 12; attempt++) {
-      await sleep(1500);
-      if (this.disposed || wc.isDestroyed()) return;
-      const state = await this.runIn<{ master: boolean; slave: boolean }>(
-        wc,
-        `(() => {
-          const full = document.getElementById('request_full');
-          const slave = Boolean(full) && !window.master;
+    this.stopViewerInputGuard();
+    const tick = () => {
+      if (this.disposed || wc.isDestroyed()) {
+        this.stopViewerInputGuard();
+        return;
+      }
+      void this.ensureViewerInputOnce(wc);
+    };
+    tick();
+    this.viewerInputTimer = setInterval(tick, 4000);
+  }
+
+  private stopViewerInputGuard(): void {
+    if (this.viewerInputTimer) clearInterval(this.viewerInputTimer);
+    this.viewerInputTimer = undefined;
+  }
+
+  private async ensureViewerInputOnce(wc: Electron.WebContents): Promise<void> {
+    await this.runIn<boolean>(
+      wc,
+      `(() => {
+        const box = document.getElementById('kvm_textbox');
+        if (box && !window.__kvmTextboxReady) {
+          window.__kvmTextboxReady = true;
+          box.style.setProperty('position', 'fixed');
+          box.style.setProperty('left', '-4000px');
+          box.style.setProperty('top', '0');
+          box.style.setProperty('opacity', '0');
+          box.style.setProperty('display', 'block');
+        }
+        // Keystrokes only reach the firmware through that textbox: take focus
+        // back after the vendor handles a click, and whenever it drifts away.
+        const focusBox = () => {
+          if (!box) return;
+          if (document.activeElement === box) return;
+          const active = document.activeElement;
+          const idle = !active || active === document.body || active.tagName === 'CANVAS';
+          if (!idle && document.activeElement !== document.body) return;
+          try { box.focus(); } catch (e) { /* ignore */ }
+        };
+        if (!window.__kvmFocusHook) {
+          window.__kvmFocusHook = true;
+          for (const type of ['pointerdown', 'pointerup', 'click', 'wheel']) {
+            document.addEventListener(type, () => setTimeout(focusBox, 0), true);
+          }
+          window.addEventListener('focus', () => setTimeout(focusBox, 0));
+        }
+        const full = document.getElementById('request_full');
+        if (full && !window.master && (window.__kvmFullRequests || 0) < 5) {
           // The request button lives in the toolbar the picture sweep hides, so
           // its box is zero-sized: trigger it by reference, not by visibility.
-          if (slave && (window.__kvmFullRequests || 0) < 3) {
-            window.__kvmFullRequests = (window.__kvmFullRequests || 0) + 1;
-            full.click();
-          }
-          const box = document.getElementById('kvm_textbox');
-          if (box && !window.__kvmTextboxReady) {
-            window.__kvmTextboxReady = true;
-            box.style.setProperty('position', 'fixed');
-            box.style.setProperty('left', '-4000px');
-            box.style.setProperty('top', '0');
-            box.style.setProperty('opacity', '0');
-            box.style.setProperty('display', 'block');
-            document.addEventListener(
-              'pointerdown',
-              () => {
-                try {
-                  box.focus();
-                } catch (e) {
-                  /* ignore */
-                }
-              },
-              true,
-            );
-          }
-          // Absolute mode is what a graphical guest expects; the firmware only
-          // sends the current mode once and a slave session never sees it.
-          if (window.master && !(window.mousemode >= 1 && window.mousemode <= 3)) {
-            const abs = document.getElementById('absolute_mm');
-            if (abs) abs.click();
-          }
-          return { master: Boolean(window.master), slave };
-        })()`,
-        2500,
-      ).catch(() => null);
-      if (state?.master && !state.slave) return;
-    }
+          window.__kvmFullRequests = (window.__kvmFullRequests || 0) + 1;
+          full.click();
+        }
+        // Absolute mode is what a graphical guest expects; the firmware only
+        // sends the current mode once and a slave session never sees it.
+        if (window.master && !(window.mousemode >= 1 && window.mousemode <= 3)) {
+          const abs = document.getElementById('absolute_mm');
+          if (abs) abs.click();
+        }
+        if (document.hasFocus()) focusBox();
+        return true;
+      })()`,
+      2500,
+    ).catch(() => undefined);
   }
 
   /** Seed handed to the embedded viewer's preload through a synchronous IPC. */
@@ -3220,6 +3311,8 @@ export class KvmSession {
       license: this.device.license,
       external: !!this.consoleWin,
       canvas: this.canvas,
+      health: this.healthState,
+      healthNote: this.healthNote,
       webOpen: this.webOpen,
       startedAt: this.startedAt || undefined,
     };
@@ -3282,6 +3375,7 @@ export class KvmSession {
       this.downloadHandler = undefined;
     }
     this.stopHealth();
+    this.stopViewerInputGuard();
     if (this.manualTimer) clearInterval(this.manualTimer);
     this.manualTimer = undefined;
     try {

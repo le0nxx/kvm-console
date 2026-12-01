@@ -410,11 +410,26 @@ function tabLabel(s) {
   return (s.model || s.name || s.host || '').trim();
 }
 
+const HEALTH_LABEL = { ok: '健康', warn: '告警', critical: '严重', unknown: '未知' };
+
+function healthClass(s) {
+  return ['ok', 'warn', 'critical'].includes(s.health) ? s.health : 'unknown';
+}
+
+function healthTip(s) {
+  const label = HEALTH_LABEL[healthClass(s)] || HEALTH_LABEL.unknown;
+  const note = s.healthNote ? ` · ${s.healthNote}` : '';
+  return `${t('健康状态')}：${t(label)}${note}`;
+}
+
 function chipShell(s, i) {
   return `
     <div class="chip" data-id="${esc(s.id)}" title="Alt ${i + 1}">
       <span class="num">${i + 1}</span>
-      <span class="dot ${s.state}"></span>
+      <span class="lights">
+        <span class="dot ${s.state}" title="${esc(t('连接状态'))}"></span>
+        <span class="hdot ${healthClass(s)}" title="${esc(healthTip(s))}"></span>
+      </span>
       <span class="who"><b>${esc(tabLabel(s))}</b><span class="host">${esc(s.host)}</span><span class="sn">SN：${esc(s.serial || '---')}</span></span>
       <button class="web ${s.webOpen ? 'on' : ''}" data-web="${esc(s.id)}" title="带外 Web（免密打开）" aria-label="带外 Web（免密打开）">${icon('globe', 'ico sm')}</button>
       <span class="x" data-close="${esc(s.id)}" title="关闭标签">×</span>
@@ -442,6 +457,11 @@ function renderTabs() {
     if (!node) return;
     const dot = node.querySelector('.dot');
     if (dot) dot.className = `dot ${s.state}`;
+    const hdot = node.querySelector('.hdot');
+    if (hdot) {
+      hdot.className = `hdot ${healthClass(s)}`;
+      hdot.title = healthTip(s);
+    }
     const host = node.querySelector('.host');
     if (host) host.textContent = s.host;
     const sn = node.querySelector('.sn');
