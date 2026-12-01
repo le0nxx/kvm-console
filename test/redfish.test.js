@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startMockBmc } = require('../dist/main/mock.js');
-const { RedfishClient } = require('../dist/main/redfish.js');
+const { RedfishClient, serverModel } = require('../dist/main/redfish.js');
 
 test('redfish virtual media flow against the mock BMC', async () => {
   const bmc = await startMockBmc();
@@ -40,4 +40,13 @@ test('redfish reports a friendly error for a non-redfish endpoint', async () => 
   } finally {
     await bmc.close();
   }
+});
+
+test('server model falls back to the OEM product name', () => {
+  // xFusion iBMC leaves Systems/1.Model null on some firmware builds.
+  assert.equal(serverModel({ Model: null, Oem: { xFusion: { ProductName: '2288H V6' } } }), '2288H V6');
+  assert.equal(serverModel({ Model: '2288H V6', Oem: { xFusion: { ProductName: 'x' } } }), '2288H V6');
+  assert.equal(serverModel({ Model: '', Oem: { Huawei: { ProductAlias: '2288H V6-32DIMM' } } }), '2288H V6-32DIMM');
+  assert.equal(serverModel({ Model: null, Oem: { xFusion: { OSVersion: null } } }), '');
+  assert.equal(serverModel(null), '');
 });

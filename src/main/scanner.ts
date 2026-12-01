@@ -4,6 +4,7 @@ import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import { promisify } from 'node:util';
+import { serverModel } from './redfish';
 import { VENDORS } from './store';
 import type { ScanHost, Scheme, VendorId } from './types';
 
@@ -333,7 +334,8 @@ export async function scanSubnet(
                       auth: { username: cred.u, password: cred.p },
                     });
                     const detail = JSON.parse(sys.body);
-                    if (detail?.Model) host.model = String(detail.Model);
+                    const model = serverModel(detail);
+                    if (model) host.model = model;
                     const dellTag = detail?.Oem?.Dell?.DellSystem?.ChassisServiceTag;
                     if (dellTag) host.serial = String(dellTag);
                     else if (detail?.SerialNumber) host.serial = String(detail.SerialNumber);

@@ -7,7 +7,7 @@ import { VENDORS } from './store';
 import { fitScale } from './layout';
 import { clearDellSessions } from './dell-session';
 import { ensureDellVnc } from './dell-vnc';
-import { RedfishClient, type RedfishCollection } from './redfish';
+import { RedfishClient, type RedfishCollection, serverModel } from './redfish';
 import type { VncBridge } from './vnc';
 import {
   consentScript,
@@ -1625,7 +1625,8 @@ export class KvmSession {
           Oem?: { Dell?: { DellSystem?: { ChassisServiceTag?: string; ServiceTag?: string } } };
         }
         const sys = await client.getJson<DellSystemInfo>(targets.system);
-        if (sys?.Model && !model) model = String(sys.Model);
+        const known = serverModel(sys);
+        if (known && !model) model = known;
         const tag = String(
           sys?.Oem?.Dell?.DellSystem?.ChassisServiceTag ||
           sys?.Oem?.Dell?.DellSystem?.ServiceTag ||

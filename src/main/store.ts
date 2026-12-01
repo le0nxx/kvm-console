@@ -304,7 +304,11 @@ export class Store {
     if (!d) return;
     if (patch.serial !== undefined) d.serial = patch.serial;
     if (patch.vnc !== undefined) d.vnc = patch.vnc;
-    if (patch.model !== undefined && patch.model) d.model = patch.model;
+    if (patch.model !== undefined && patch.model) {
+      d.model = patch.model;
+      // Unnamed devices are titled by model, matching freshly scanned ones.
+      if (!d.name) d.name = patch.model;
+    }
     if (patch.vendor) d.vendor = patch.vendor;
     if (patch.license !== undefined) d.license = patch.license;
     if (!d.ephemeral) this.persist();

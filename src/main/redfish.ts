@@ -12,6 +12,32 @@ export class RedfishError extends Error {
   }
 }
 
+/**
+ * Server model. iBMC leaves `Systems/1.Model` empty on some firmware builds but
+ * still publishes the product name in its OEM block.
+ */
+export function serverModel(system: object | null | undefined): string {
+  const record = system as Record<string, unknown> | null | undefined;
+  if (!record) return '';
+  return modelFromRecord(record);
+}
+
+function modelFromRecord(system: Record<string, unknown>): string {
+  if (!system) return '';
+  const model = system.Model;
+  if (typeof model === 'string' && model.trim()) return model.trim();
+  const oem = system.Oem;
+  if (!oem || typeof oem !== 'object') return '';
+  for (const block of Object.values(oem as Record<string, unknown>)) {
+    if (!block || typeof block !== 'object') continue;
+    for (const key of ['ProductName', 'ProductAlias']) {
+      const value = (block as Record<string, unknown>)[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+  }
+  return '';
+}
+
 /** Pull the human-readable reason out of a Redfish error payload. */
 function describeError(res: RawResponse): string {
   const body = res.json as RedfishErrorBody | null;
