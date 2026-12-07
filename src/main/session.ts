@@ -1187,6 +1187,7 @@ export class KvmSession {
       if (!/\/restgui\//i.test(base)) return false;
       const urlToken = /[?&]([a-f0-9]{16,})/i.exec(base)?.[1] || '';
       const token = urlToken || (await this.readDellXsrfToken(wc));
+      debugSession({ event: 'dell-token', id: this.id, fromUrl: !!urlToken, len: token.length });
       if (!token) return false;
       // The legacy &vconsole auto-launch expects the token as the first query
       // parameter; rebuild it when the SPA has already stripped it.
@@ -1198,14 +1199,43 @@ export class KvmSession {
       // Fast path: ask the API directly with the page's XSRF token instead of
       // reloading the whole &vconsole SPA just to make it call this endpoint.
       if (token) {
-        const direct = await wc
+        // restgui 7.x uses Zone.js, so fetch() returns a ZoneAwarePromise;
+        // Electron 44's executeJavaScript does not await it. Park the result
+        // on window and poll it from here instead.
+        await wc
           .executeJavaScript(
-            `fetch('/sysmgmt/2015/server/vconsole', { headers: { 'XSRF-TOKEN': ${JSON.stringify(token)} }, credentials: 'same-origin' })
-               .then(r => (r.ok ? r.text() : '')).catch(() => '')`,
+            `(() => {
+               window.__dellLaunch = null;
+               fetch('/sysmgmt/2015/server/vconsole', { headers: { 'XSRF-TOKEN': ${JSON.stringify(token)} }, credentials: 'same-origin' })
+                 .then(r => (r.ok ? r.text() : ''))
+                 .then(t => { window.__dellLaunch = t || ' '; })
+                 .catch(() => { window.__dellLaunch = ' '; });
+               return true;
+             })()`,
             true,
           )
-          .catch(() => '');
-        if (direct && direct.includes('VCSID=')) {
+          .catch(() => undefined);
+        let direct = '';
+        for (let i = 0; i < 30; i++) {
+          const v = await wc
+            .executeJavaScript(
+              'typeof window.__dellLaunch === "string" ? window.__dellLaunch : ""',
+              true,
+            )
+            .catch(() => '');
+          if (typeof v === 'string' && v.trim()) {
+            direct = v;
+            break;
+          }
+          await sleep(100);
+        }
+        debugSession({
+          event: 'dell-launch',
+          id: this.id,
+          len: direct.length,
+          vcsid: direct.includes('VCSID='),
+        });
+        if (direct.includes('VCSID=')) {
           const loc = JSON.parse(direct).Location as string;
           const qs = new URL(loc).searchParams;
           const vcsid = qs.get('VCSID') || '';
@@ -1299,7 +1329,12 @@ export class KvmSession {
       this.setState('ready', 'Web 控制台');
       this.startHealth();
       return true;
-    } catch {
+    } catch (err) {
+      debugSession({
+        event: 'dell-web-error',
+        id: this.id,
+        message: err instanceof Error ? err.message : String(err),
+      });
       return false;
     }
   }
