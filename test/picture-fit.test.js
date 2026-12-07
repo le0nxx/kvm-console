@@ -144,3 +144,13 @@ test('picture fit keeps overlay surfaces aligned with the framebuffer', () => {
   assert.match(cursor.style.transform, /scale\(/, 'and follows the picture scale');
   assert.equal(page.kvm.style.getPropertyValue('display'), '');
 });
+
+test('picture fit paints the page itself with the theme backdrop', () => {
+  const page = consolePage();
+  page.context.__kvmBackdrop = '#07090f';
+
+  vm.runInContext(CONSOLE_PICTURE_SCRIPT, page.context);
+
+  assert.equal(page.doc.documentElement.style.getPropertyValue('background'), '#07090f');
+  assert.equal(page.body.style.getPropertyValue('background'), '#07090f');
+});

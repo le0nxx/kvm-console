@@ -3,7 +3,7 @@ import RFB from './novnc/core/rfb.js';
 const q = new URLSearchParams(location.search);
 const url = q.get('url');
 const password = q.get('password') || '';
-const backdrop = q.get('bg') || '#fff';
+const backdrop = q.get('bg') || '#07090f';
 const hint = document.getElementById('hint');
 const loading = document.getElementById('loading');
 

@@ -466,6 +466,8 @@ function applyLayout(): void {
     const rects = gridRects(gridArea, { ...layoutSpec, gap: 8, inset: 0 });
     if (gridSel >= sessions.length) gridSel = Math.max(0, sessions.length - 1);
     sessions.forEach((session, index) => {
+      // The management web page is focus-only; grid tiles show the console.
+      session.setWebPaneAllowed(false);
       // One broken session must never abort the layout of the others.
       try {
         const rect = rects[index];
@@ -494,6 +496,7 @@ function applyLayout(): void {
     for (const session of sessions) {
       try {
         const visible = session.id === focusId && FOCUS_VISIBLE.has(session.state);
+        session.setWebPaneAllowed(true);
         session.setGridSelected(false);
         session.setVisible(visible, focusArea);
         if (visible && !toolsOpen) session.scheduleFit(focusArea);
@@ -505,6 +508,7 @@ function applyLayout(): void {
   }
 
   for (const session of sessions) {
+    session.setWebPaneAllowed(false);
     session.setGridSelected(false);
     session.setVisible(false);
   }

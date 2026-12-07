@@ -431,7 +431,7 @@ function chipShell(s, i) {
         <span class="hdot ${healthClass(s)}" title="${esc(healthTip(s))}"></span>
       </span>
       <span class="who"><b>${esc(tabLabel(s))}</b><span class="host">${esc(s.host)}</span><span class="sn">SN：${esc(s.serial || '---')}</span></span>
-      <button class="web ${s.webOpen ? 'on' : ''}" data-web="${esc(s.id)}" title="带外 Web（免密打开）" aria-label="带外 Web（免密打开）">${icon('globe', 'ico sm')}</button>
+      <button class="web ${webPageShown(s) ? 'on' : ''}" data-web="${esc(s.id)}" title="带外 Web（免密打开）" aria-label="带外 Web（免密打开）">${icon('globe', 'ico sm')}</button>
       <span class="x" data-close="${esc(s.id)}" title="关闭标签">×</span>
     </div>`;
 }
@@ -469,7 +469,7 @@ function renderTabs() {
     const name = node.querySelector('.who b');
     if (name) name.textContent = tabLabel(s);
     const web = node.querySelector('.web');
-    if (web) web.classList.toggle('on', Boolean(s.webOpen));
+    if (web) web.classList.toggle('on', webPageShown(s));
     node.classList.toggle('active', state.mode === 'focus' && state.focusId === s.id);
   });
 }
@@ -532,6 +532,11 @@ function emptyTile() {
   return `<div class="tile empty"><div class="tile-placeholder">${TILE_ICON}<span>${esc(t('空位'))}</span></div></div>`;
 }
 
+/** Grid tiles never render the management web page; focus mode does. */
+function webPageShown(s) {
+  return Boolean(s.webOpen) && state?.mode === 'focus';
+}
+
 function tileShell(s, i) {
   return `
     <div class="tile" data-state="${s.state}" data-id="${esc(s.id)}">
@@ -548,7 +553,7 @@ function tileShell(s, i) {
           <button class="btn tiny icon-only" data-act="reconnect" data-id="${esc(s.id)}" title="重连控制台" aria-label="重连控制台">${icon('reconnect', 'ico sm')}</button>
           <button class="btn tiny icon-only" data-act="focus" data-id="${esc(s.id)}" title="打开窗格" aria-label="打开窗格">${icon('open', 'ico sm')}</button>
           <button class="btn tiny icon-only license hidden" data-act="license" data-id="${esc(s.id)}" title="导入许可" aria-label="导入许可">${icon('license', 'ico sm')}</button>
-          <button class="btn tiny icon-only web" data-act="web" data-id="${esc(s.id)}" title="${s.webOpen ? '切回控制台' : '打开管理网页'}" aria-label="${s.webOpen ? '切回控制台' : '打开管理网页'}">${icon(s.webOpen ? 'monitor' : 'globe', 'ico sm')}</button>
+          <button class="btn tiny icon-only web" data-act="web" data-id="${esc(s.id)}" title="${webPageShown(s) ? '切回控制台' : '打开管理网页'}" aria-label="${webPageShown(s) ? '切回控制台' : '打开管理网页'}">${icon(webPageShown(s) ? 'monitor' : 'globe', 'ico sm')}</button>
           <button class="btn tiny icon-only reload ${s.webOpen ? '' : 'hidden'}" data-act="reload" data-id="${esc(s.id)}" title="刷新管理网页（保持登录）" aria-label="刷新管理网页（保持登录）">${icon('reload', 'ico sm')}</button>
           <button class="btn tiny icon-only console hidden" data-act="console" data-id="${esc(s.id)}" title="显示控制台" aria-label="显示控制台">${icon('monitor', 'ico sm')}</button>
         </div>
@@ -574,8 +579,9 @@ function updateTile(node, s) {
   }
   const webBtn = node.querySelector('[data-act="web"]');
   if (webBtn) {
-    const label = s.webOpen ? '切回控制台' : '打开管理网页';
-    webBtn.innerHTML = icon(s.webOpen ? 'monitor' : 'globe', 'ico sm');
+    const shown = webPageShown(s);
+    const label = shown ? '切回控制台' : '打开管理网页';
+    webBtn.innerHTML = icon(shown ? 'monitor' : 'globe', 'ico sm');
     webBtn.setAttribute('title', label);
     webBtn.setAttribute('aria-label', label);
   }

@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>KVM Console 2.3.16 使用说明</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>KVM Console 2.3.17 使用说明</title>
 <style>body{max-width:900px;margin:32px auto;padding:0 20px;font:14px/1.75 "Noto Sans","Noto Sans SC",sans-serif;color:#232627;background:#fcfcfc}h1{font-size:24px}h2{margin-top:28px;border-bottom:1px solid #e3e6e8;padding-bottom:6px}code{background:#eef1f3;padding:1px 5px;border-radius:4px}pre{background:#0f1720;color:#d7e2ee;padding:12px 14px;border-radius:8px;overflow:auto}li{margin:4px 0}</style>
 </head><body>
-<h1>KVM Console 2.3.16 使用说明</h1>
+<h1>KVM Console 2.3.17 使用说明</h1>
 <p>多路网页 KVM 控制台，支持华为/超聚变 iBMC、戴尔 iDRAC、浪潮 ISBMC 及通用 BMC。</p>
 <h2>1. 安装与启动</h2>
 <h3>Linux（Arch）</h3>
-<pre><code class="language-bash">sudo pacman -U kvm-console-2.3.16-1-x86_64.pkg.tar.zst
+<pre><code class="language-bash">sudo pacman -U kvm-console-2.3.17-1-x86_64.pkg.tar.zst
 kvm-console
 </code></pre>
 <p>依赖系统 Electron 与 <code>ws</code>，安装包本身很小。</p>
@@ -112,6 +112,7 @@ kvm-console
 <h2>11. 刷新页面（仅管理网页）</h2>
 <p>顶栏「刷新」或窗格内的「刷新」按钮：</p>
 <ul>
+<li>管理网页只在聚焦模式显示；切回窗格模式时窗格恢复为控制台画面，网页和登录状态保留；</li>
 <li>只在显示管理网页时可用（窗格内的刷新按钮仅此时出现）；</li>
 <li>刷新是彻底重来：关闭旧的网页视图、清掉该窗格的 Cookie / 本地存储 / 登录状态，再重新打开并自动重新登录，控制台会话不受影响；</li>
 <li>控制台不走刷新，请用「重连」；</li>
@@ -173,6 +174,6 @@ kvm-console
 <li>关闭最后一个标签后焦点会回到主界面。</li>
 </ul>
 <hr />
-<p>版本：2.3.16<br />
+<p>版本：2.3.17<br />
 发布日期：2026-12-07</p>
 </body></html>

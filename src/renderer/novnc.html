@@ -5,10 +5,11 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src ws://127.0.0.1:* ws://localhost:*" />
     <title>KVM Console</title>
     <style>
-      /* Match the other panes: the picture is the pane, white margins fill the
-         leftover width and the top edge stays anchored. */
-      html, body { margin: 0; height: 100%; background: #fff; overflow: hidden; }
-      #screen { width: 100vw; height: 100vh; display: flex; justify-content: center; align-items: flex-start; background: #fff; }
+      /* Match the other panes: the picture is the pane, theme-coloured margins
+         fill the leftover width and the top edge stays anchored. The script
+         replaces #07090f with the app's live backdrop. */
+      html, body { margin: 0; height: 100%; background: #07090f; overflow: hidden; }
+      #screen { width: 100vw; height: 100vh; display: flex; justify-content: center; align-items: flex-start; background: #07090f; }
       #hint { position: fixed; left: 0; right: 0; top: 0; padding: 6px 10px; font: 12px system-ui; color: #9fb3cc; background: rgba(10,16,27,.85); }
       #hint.hidden { display: none; }
       #loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;

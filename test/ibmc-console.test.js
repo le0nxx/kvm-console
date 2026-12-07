@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 
-const { ibmcHtml5Script, launchKvmScript } = require('../dist/main/scripts.js');
+const { dismissPostLoginScript, ibmcHtml5Script, launchKvmScript } = require('../dist/main/scripts.js');
 
 const VISIBLE = () => ({ visibility: 'visible', display: 'block', opacity: '1' });
 
@@ -111,4 +111,116 @@ test('generic launcher prefers an HTML5 entry over a Java one', async () => {
   assert.equal(res.ok, true);
   assert.equal(h5.clicks, 1);
   assert.equal(java.clicks, undefined);
+});
+
+/** Tiny DOM for the injected notice script: tags, text, visibility, clicks. */
+class DomNode {
+  constructor(tag, { text = '', type = '', role = '', visible = true } = {}) {
+    this.tagName = tag.toUpperCase();
+    this.type = type;
+    this.role = role;
+    this.ownText = text;
+    this.visible = visible;
+    this.children = [];
+    this.parentElement = null;
+    this.clicks = 0;
+  }
+
+  append(...children) {
+    for (const child of children) {
+      child.parentElement = this;
+      this.children.push(child);
+    }
+    return this;
+  }
+
+  get innerText() {
+    return [this.ownText, ...this.children.map((c) => c.innerText)].filter(Boolean).join('\n');
+  }
+
+  get value() {
+    return this.ownText;
+  }
+
+  getBoundingClientRect() {
+    return { width: this.visible ? 40 : 0, height: this.visible ? 20 : 0 };
+  }
+
+  getAttribute() {
+    return null;
+  }
+
+  querySelectorAll(selector) {
+    const found = [];
+    const walk = (node) => {
+      for (const child of node.children) {
+        if (matches(child, selector)) found.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return found;
+  }
+
+  click() {
+    this.clicks += 1;
+  }
+}
+
+function matches(node, selector) {
+  return selector.split(',').some((part) => {
+    const sel = part.trim();
+    if (sel === '[role=button]') return node.role === 'button';
+    if (sel === 'input[type=button]') return node.tagName === 'INPUT' && node.type === 'button';
+    if (sel === 'input[type=password]') return node.tagName === 'INPUT' && node.type === 'password';
+    return node.tagName === sel.toUpperCase();
+  });
+}
+
+function noticePage({ passwordVisible }) {
+  const page = new DomNode('body');
+  const login = new DomNode('div', {
+    text: 'Information\nYour account has security risks. Change your password for security purposes.',
+  });
+  const form = new DomNode('div', { visible: passwordVisible });
+  const password = new DomNode('input', { type: 'password' });
+  form.append(password);
+  const changeNow = new DomNode('button', { text: 'Change now' });
+  const changeLater = new DomNode('button', { text: 'Change later' });
+  const never = new DomNode('button', { text: 'Do not show this again' });
+  login.append(form, changeNow, changeLater, never);
+  page.append(login);
+  return { page, changeNow, changeLater, never };
+}
+
+function runDismiss(page) {
+  return vm.runInNewContext(dismissPostLoginScript(), {
+    document: page,
+    body: page,
+    getComputedStyle: (el) => ({
+      visibility: 'visible',
+      display: el.visible ? 'block' : 'none',
+      opacity: '1',
+    }),
+    console,
+  });
+}
+
+test('post-login notice: clicks "Change later" even with a hidden login field', () => {
+  const { page, changeNow, changeLater, never } = noticePage({ passwordVisible: false });
+
+  assert.equal(runDismiss(page), 'Change later');
+  assert.equal(changeLater.clicks, 1);
+  assert.equal(changeNow.clicks, 0, '"Change now" must never be clicked');
+  assert.equal(never.clicks, 0, '"Change later" is preferred over the opt-out');
+});
+
+test('post-login notice: never submits a visible change-password form', () => {
+  const { page, changeNow, changeLater, never } = noticePage({ passwordVisible: true });
+  changeLater.ownText = 'OK';
+  never.ownText = '';
+
+  assert.equal(runDismiss(page), null);
+  assert.equal(changeLater.clicks, 0);
+  assert.equal(changeNow.clicks, 0);
 });

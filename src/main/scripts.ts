@@ -421,41 +421,63 @@ export function dismissPostLoginScript(): string {
     // Firmware words these differently across versions; match the intent, and
     // never touch a real password-change form.
     const warn = /default password|initial password|password.{0,30}(default|initial)|change.{0,20}password|security risk|默认密码|初始密码|出厂密码|首次登录|修改密码|安全风险/i;
+    // "Change later" only navigates home. "Do not show this again" posts an
+    // opt-out with the login password held in page memory; if that request
+    // fails the button stays disabled, so it is only the fallback.
     const later = [
       /^change\\s*later$/i,
-      /later/i,
-      /^(do not|don.t) show (this )?again$/i,
+      /^later$/i,
       /^remind me (later|next time)$/i,
       /稍后/,
       /以后/,
       /下次/,
-      /暂不/,
-      /(不|别|无需)再?提(示|醒)/
+      /暂不/
+    ];
+    const never = [
+      /^(do not|don.t) show (this )?again$/i,
+      /不再提示/,
+      /不再显示/,
+      /不再提醒/
     ];
     const generic = /^(ok|i understand|got it|continue|close|cancel|确定|知道了|我已知晓|关闭|取消|继续)$/i;
-    const unsafe = [/change password/i, /^设置/, /^保存/, /^提交/];
+    const unsafe = [/change password/i, /change\\s*now/i, /^设置/, /^保存/, /^提交/, /立即/];
+    // The login page keeps its own password input in the same subtree while
+    // the notice is up, so only a field the user could type into counts.
     const hasPasswordField = (el) => {
+      const visible = (root) =>
+        [...root.querySelectorAll('input[type=password]')].some(__vis);
       let p = el;
       for (let d = 0; d < 6 && p; d++, p = p.parentElement) {
-        if (p.querySelector && p.querySelector('input[type=password]')) return true;
+        if (p.querySelectorAll && visible(p)) return true;
       }
       return false;
     };
     const warnNearby = (el) => {
       let p = el;
       for (let d = 0; d < 6 && p; d++, p = p.parentElement) {
-        if (warn.test((p.innerText || '').slice(0, 600))) return true;
+        if (warn.test((p.innerText || '').slice(0, 800))) return true;
       }
       return false;
     };
-    const pick = [...document.querySelectorAll('button,a,[role=button],label')]
+    const rank = (text) => {
+      if (later.some((re) => re.test(text))) return 0;
+      if (never.some((re) => re.test(text))) return 1;
+      if (generic.test(text)) return 2;
+      return -1;
+    };
+    const pick = [...document.querySelectorAll('button,a,[role=button],input[type=button],label')]
       .filter((el) => __vis(el))
       .map((el) => ({ el, text: __text(el) }))
       .filter((x) => x.text.length > 0 && x.text.length < 30)
       .filter((x) => !unsafe.some((re) => re.test(x.text)))
-      .filter((x) => later.some((re) => re.test(x.text)) || generic.test(x.text))
+      .map((x) => ({ ...x, rank: rank(x.text) }))
+      .filter((x) => x.rank >= 0)
       .filter((x) => warnNearby(x.el))
-      .filter((x) => !hasPasswordField(x.el));
+      // A plain "OK" can submit a real password-change panel; the notice's
+      // own "later"/"never" buttons cannot change anything, so they pass even
+      // when the (hidden) login form is still mounted around them.
+      .filter((x) => x.rank < 2 || !hasPasswordField(x.el))
+      .sort((a, b) => a.rank - b.rank);
     if (!pick.length) return null;
     pick[0].el.click();
     return pick[0].text;

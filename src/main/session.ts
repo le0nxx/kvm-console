@@ -369,12 +369,17 @@ export class KvmSession {
   readonly view: WebContentsView;
   webView: WebContentsView | null = null;
   webOpen = false;
+  /** Web page is focus-only: grid tiles always show the console surface. */
+  private webPaneAllowed = true;
   state: SessionState = 'idle';
   detail = '';
   canvas?: { w: number; h: number };
 
   private win: BaseWindow;
   private fitTimer?: NodeJS.Timeout;
+  /** A console whose framebuffer is not rendered yet is retried a few times. */
+  private fitRetry?: NodeJS.Timeout;
+  private fitMisses = 0;
   private picturePaused = false;
   private expected?: { visible: boolean; rect: Rect };
   private backdrop = frameBackdrop;
@@ -785,7 +790,9 @@ export class KvmSession {
         void this.run('(() => { const c = document.querySelector("canvas"); if (c) { c.setAttribute("tabindex", "0"); c.focus(); } return true; })()', 1200)
           .catch(() => undefined)
           .finally(() => {
-            if (this.device.vendor === 'dell') void this.captureDebugShots();
+            // Screenshot tracing is a debug aid; 12 captures per Dell open
+            // otherwise compete with the freshly connected console.
+            if (this.device.vendor === 'dell' && DEBUG_TRACE) void this.captureDebugShots();
           });
       }, 500);
     }
@@ -836,9 +843,6 @@ export class KvmSession {
         return;
       }
 
-      await this.dismissPostLogin();
-      await sleep(120);
-
       const loopback = /^(127\.|localhost$)/.test(this.device.host);
       const mode = loopback
         ? 'web'
@@ -850,10 +854,25 @@ export class KvmSession {
             ? 'vnc'
             : 'web';
 
+      // iDRAC notices are rare and never gate its console, so dismissing them
+      // in the background saves ~8 s per open (it stops once the console page
+      // takes over). Other vendors click through the dashboard and need the
+      // notice gone before the console entry is reachable.
+      if (this.device.vendor === 'dell') {
+        void this.dismissPostLogin();
+      } else {
+        await this.dismissPostLogin();
+        await sleep(120);
+      }
+
       if (mode === 'dell-web') {
         if (await this.startDellWebConsole()) return;
-        this.detail = 'iDRAC 内嵌控制台不可用';
-        this.setState('manual', this.detail);
+        // Keep the specific failure (timeout / websocket error) when the Dell
+        // path already set one; fall back to the generic hint otherwise.
+        if (this.state !== 'manual' || !this.detail) {
+          this.detail = 'iDRAC 内嵌控制台不可用';
+          this.setState('manual', this.detail);
+        }
         return;
       }
 
@@ -1060,9 +1079,11 @@ export class KvmSession {
     if (!probe.hasPassword) {
       const clicked = await this.run<string | null>(consentScript(), 4000);
       if (clicked) await sleep(600);
-      for (let i = 0; i < 8; i++) {
+      // iDRAC/iBMC render the form from a SPA; poll tightly so the login
+      // starts as soon as it exists instead of up to 500 ms late.
+      for (let i = 0; i < 20; i++) {
         if (await this.hasPasswordAnywhere()) break;
-        await sleep(500);
+        await sleep(250);
       }
     }
 
@@ -1122,8 +1143,10 @@ export class KvmSession {
       return 'manual';
     }
 
-    for (let i = 0; i < 26; i++) {
-      await sleep(700);
+    // Login redirects complete quickly; poll fast at first and back off while
+    // the SPA finishes booting instead of waiting 700 ms per look.
+    for (let i = 0; i < 40; i++) {
+      await sleep(i < 12 ? 250 : 500);
       if (!(await this.hasPasswordAnywhere())) {
         if (probe.forceChange) {
           this.detail = '该设备要求修改默认密码，请手动完成';
@@ -1186,7 +1209,13 @@ export class KvmSession {
       // boots, dropping the ?<token> query; match the path, not the query.
       if (!/\/restgui\//i.test(base)) return false;
       const urlToken = /[?&]([a-f0-9]{16,})/i.exec(base)?.[1] || '';
-      const token = urlToken || (await this.readDellXsrfToken(wc));
+      let token = urlToken;
+      // The SPA writes its auth data a moment after the login form disappears.
+      // A slow first read used to send every open down the full-reload path.
+      for (let i = 0; !token && i < 10; i += 1) {
+        token = await this.readDellXsrfToken(wc);
+        if (!token) await sleep(100);
+      }
       debugSession({ event: 'dell-token', id: this.id, fromUrl: !!urlToken, len: token.length });
       if (!token) return false;
       // The legacy &vconsole auto-launch expects the token as the first query
@@ -1216,7 +1245,7 @@ export class KvmSession {
           )
           .catch(() => undefined);
         let direct = '';
-        for (let i = 0; i < 30; i++) {
+        for (let i = 0; i < 60; i++) {
           const v = await wc
             .executeJavaScript(
               'typeof window.__dellLaunch === "string" ? window.__dellLaunch : ""',
@@ -1227,7 +1256,7 @@ export class KvmSession {
             direct = v;
             break;
           }
-          await sleep(100);
+          await sleep(50);
         }
         debugSession({
           event: 'dell-launch',
@@ -1253,16 +1282,11 @@ export class KvmSession {
             this.lastBounds = this.hiddenBounds;
             await this.load(url);
             this.setState('kvm', '正在连接 iDRAC 控制台…');
-            for (let i = 0; i < 80; i++) {
-              await sleep(250);
-              const st = await this.run<string>('document.body?.dataset.state || ""', 1000).catch(() => '');
-              if (st === 'connected') {
-                this.canvas = undefined;
-                this.setState('ready', 'Web 控制台');
-                this.startHealth();
-                return true;
-              }
-              if (st === 'error') break;
+            if ((await this.waitForVncState(20000)) === 'connected') {
+              this.canvas = undefined;
+              this.setState('ready', 'Web 控制台');
+              this.startHealth();
+              return true;
             }
             const reason = await this.run<string>('document.body?.dataset.error || ""', 1000).catch(() => '');
             this.detail = reason ? `控制台连接失败：${reason}` : '连接 iDRAC 控制台超时';
@@ -1324,11 +1348,16 @@ export class KvmSession {
       this.view.setVisible(false);
       this.lastBounds = this.hiddenBounds;
       await this.load(url);
-      await sleep(300);
       this.canvas = undefined;
-      this.setState('ready', 'Web 控制台');
-      this.startHealth();
-      return true;
+      if ((await this.waitForVncState(20000)) === 'connected') {
+        this.setState('ready', 'Web 控制台');
+        this.startHealth();
+        return true;
+      }
+      const reason = await this.run<string>('document.body?.dataset.error || ""', 1000).catch(() => '');
+      this.detail = reason ? `控制台连接失败：${reason}` : '连接 iDRAC 控制台超时';
+      this.setState('manual', this.detail);
+      return false;
     } catch (err) {
       debugSession({
         event: 'dell-web-error',
@@ -1349,13 +1378,24 @@ export class KvmSession {
     this.view.setVisible(false);
     this.lastBounds = this.hiddenBounds;
     await this.load(url);
-    for (let i = 0; i < 30; i++) {
-      const st = await this.run<string>('document.body.dataset.state || ""', 1500);
-      if (st === 'connected') return true;
-      if (st === 'error') return false;
-      await sleep(400);
-    }
-    return false;
+    return (await this.waitForVncState(15000)) === 'connected';
+  }
+
+  /** Resolve as soon as novnc reports connected/error, without round trips. */
+  private async waitForVncState(timeoutMs = 20000): Promise<string> {
+    const result = await this.run<string>(
+      `new Promise((resolve) => {
+         const t0 = Date.now();
+         const tick = () => {
+           const s = (document.body && document.body.dataset.state) || '';
+           if (s === 'connected' || s === 'error' || Date.now() - t0 >= ${timeoutMs}) resolve(s || 'timeout');
+           else setTimeout(tick, 50);
+         };
+         tick();
+       })`,
+      timeoutMs + 1000,
+    );
+    return String(result || 'timeout');
   }
 
   private async enableHuaweiVncViaPage(
@@ -1475,7 +1515,9 @@ export class KvmSession {
   private async dismissPostLogin(): Promise<void> {
     const deadline = Date.now() + 45_000;
     let quiet = 0;
-    while (Date.now() < deadline && !this.disposed) {
+    // Once a VNC console takes over the view there is no dashboard left to
+    // clean up, so the background pass can stop early.
+    while (Date.now() < deadline && !this.disposed && !this.vncActive) {
       let clicked: string | null = null;
       let frames: Electron.WebFrameMain[] = [];
       try {
@@ -1915,12 +1957,55 @@ export class KvmSession {
   scheduleFit(rect: Rect, force = false): void {
     if (this.disposed) return;
     this.lastRect = rect;
-    if (!force && Math.abs(rect.width - this.lastFitW) < 6 && Math.abs(rect.height - this.lastFitH) < 6) return;
+    const resized =
+      Math.abs(rect.width - this.lastFitW) >= 6 || Math.abs(rect.height - this.lastFitH) >= 6;
+    if (!force && !resized) return;
+    if (resized) this.fitMisses = 0;
     this.lastFitW = rect.width;
     this.lastFitH = rect.height;
+    if (this.fitRetry) {
+      clearTimeout(this.fitRetry);
+      this.fitRetry = undefined;
+    }
     if (this.fitTimer) clearTimeout(this.fitTimer);
     // Short debounce: a pane switch has to look right immediately.
     this.fitTimer = setTimeout(() => void this.applyFit(rect), 60);
+  }
+
+  private clearFitRetry(): void {
+    if (this.fitRetry) {
+      clearTimeout(this.fitRetry);
+      this.fitRetry = undefined;
+    }
+    this.fitMisses = 0;
+  }
+
+  /** A console page can finish rendering after the first fit pass; try again. */
+  private retryFit(rect: Rect): void {
+    if (this.fitRetry || this.fitMisses >= 5) return;
+    this.fitMisses += 1;
+    this.fitRetry = setTimeout(() => {
+      this.fitRetry = undefined;
+      if (this.disposed || this.state !== 'ready' || this.vncActive) return;
+      this.scheduleFit(rect, true);
+    }, 1000);
+  }
+
+  /** Paint the console page's own body so letterbox bands follow the theme. */
+  private async paintPageBackdrop(wc: Electron.WebContents): Promise<void> {
+    if (wc.isDestroyed()) return;
+    const bg = JSON.stringify(this.backdrop);
+    await Promise.race([
+      wc.executeJavaScript(
+        `(() => {
+          document.documentElement.style.setProperty('background', ${bg}, 'important');
+          if (document.body) document.body.style.setProperty('background', ${bg}, 'important');
+          return true;
+        })()`,
+        true,
+      ),
+      sleep(1500),
+    ]).catch(() => undefined);
   }
 
   /** Rounded pane frame injected into the embedded page (views cannot clip natively). */
@@ -2030,13 +2115,21 @@ export class KvmSession {
     // Once the console is live, show the picture alone instead of the vendor
     // page; page zoom would keep its chrome and scrollbars in the pane.
     if (this.state === 'ready') {
+      // Vendor console pages ship a white body. Painting it with the theme
+      // colour first keeps the leftover bands dark even when the framebuffer
+      // lives in an iframe or has not rendered yet.
+      await this.paintPageBackdrop(wc);
       let fitted = false;
       try {
         fitted = await this.fitConsolePicture();
       } catch (err) {
         debugSession({ event: 'apply-fit-error', id: this.id, message: String(err) });
       }
-      if (fitted) return;
+      if (fitted) {
+        this.clearFitRetry();
+        return;
+      }
+      this.retryFit(rect);
     }
 
     try {
@@ -2441,6 +2534,10 @@ export class KvmSession {
           })()`,
         )
         .catch(() => undefined);
+    } else if (this.state === 'ready') {
+      // A vendor console that has not been picture-fitted yet keeps its white
+      // body; recolour it here so a theme switch never leaves bright bands.
+      void this.paintPageBackdrop(this.activeContents());
     }
     // Re-run the fit so the letterbox around the picture changes colour too.
     if (changed) void this.fitConsolePicture();
@@ -2450,7 +2547,7 @@ export class KvmSession {
   layoutDrifted(): boolean {
     if (this.disposed || !this.expected) return false;
     const { visible, rect } = this.expected;
-    const showWeb = this.webOpen && !!this.webView;
+    const showWeb = this.webPaneAllowed && this.webOpen && !!this.webView;
     const showViewer = !showWeb && this.viewerActive;
     const active = showWeb ? this.webView : showViewer ? this.viewer : this.view;
     if (!active) return false;
@@ -2501,6 +2598,11 @@ export class KvmSession {
     }
   }
 
+  /** Grid mode never surfaces the management web page; focus mode does. */
+  setWebPaneAllowed(on: boolean): void {
+    this.webPaneAllowed = on;
+  }
+
   setVisible(visible: boolean, rect?: Rect): void {
     if (this.disposed) return;
     if (this.visible !== visible) this.setPicturePaused(!visible);
@@ -2511,7 +2613,7 @@ export class KvmSession {
     const hidden = { x: 0, y: 0, width: 1, height: 1 };
     // Exactly one surface is on screen: the vendor web UI when it was asked
     // for, otherwise the embedded console viewer, otherwise the console page.
-    const showWeb = this.webOpen && !!this.webView;
+    const showWeb = this.webPaneAllowed && this.webOpen && !!this.webView;
     const showViewer = !showWeb && this.viewerActive;
     const active = showWeb ? this.webView : showViewer ? this.viewer : this.view;
     // A view can drop out of the window (a torn-down session, a renderer that
@@ -3319,14 +3421,15 @@ export class KvmSession {
         const s = getComputedStyle(e);
         return r.width > 4 && r.height > 4 && s.display !== 'none' && s.visibility !== 'hidden';
       };
-      const warn = /default password|initial password|password.{0,30}(default|initial)|change.{0,20}password|默认密码|初始密码|出厂密码|首次登录|修改密码/i;
+      const warn = /default password|initial password|password.{0,30}(default|initial)|change.{0,20}password|security risk|默认密码|初始密码|出厂密码|首次登录|修改密码|安全风险/i;
+      const safe = /^(ok|确定|知道了|我已知晓|关闭|继续|i understand|continue|got it|change\\s*later|later|remind me later|do not show (this )?again|稍后|以后|下次|暂不|不再)/i;
       const boxes = [...document.querySelectorAll(
         '[role="dialog"], .modal, .modal-dialog, .ui-dialog, .ti3-modal, .ant-modal, .swal2-popup, .dialog, .modal-content'
       )].filter(vis);
       for (const box of boxes) {
         if (!warn.test(box.innerText || '')) continue;
         const buttons = [...box.querySelectorAll('button, a, [role="button"], .ti3-btn-primary, .btn-primary, input[type=button]')].filter(vis);
-        const ok = buttons.find((b) => /^(ok|确定|知道了|我已知晓|关闭|继续|i understand|continue|got it)/i.test((b.innerText || b.value || '').trim()));
+        const ok = buttons.find((b) => safe.test((b.innerText || b.value || '').trim()));
         if (ok) { ok.click(); return 'clicked:' + (ok.innerText || ok.value || '').trim(); }
       }
       // Warning banner without a dialog container.
@@ -3336,7 +3439,7 @@ export class KvmSession {
         let p = n;
         for (let depth = 0; depth < 6 && p; depth++, p = p.parentElement) {
           const buttons = [...p.querySelectorAll('button, a, [role="button"], .ti3-btn-primary, .btn-primary')].filter(vis);
-          const ok = buttons.find((b) => /^(ok|确定|知道了|我已知晓|关闭|继续|i understand|continue|got it)/i.test((b.innerText || b.value || '').trim()));
+          const ok = buttons.find((b) => safe.test((b.innerText || b.value || '').trim()));
           if (ok) { ok.click(); return 'banner:' + (ok.innerText || '').trim(); }
         }
       }
@@ -3587,6 +3690,8 @@ export class KvmSession {
     }
     this.stopHealth();
     this.stopViewerInputGuard();
+    if (this.fitRetry) clearTimeout(this.fitRetry);
+    this.fitRetry = undefined;
     if (this.manualTimer) clearInterval(this.manualTimer);
     this.manualTimer = undefined;
     try {
