@@ -1154,6 +1154,27 @@ export class KvmSession {
     return undefined;
   }
 
+  /** iDRAC returns the console host/port in the launch response; prefer them. */
+  private dellConsoleWsUrl(qs: URLSearchParams): string {
+    const scheme = this.device.scheme === 'http' ? 'ws' : 'wss';
+    const host = qs.get('ip') || this.device.host;
+    const port =
+      qs.get('kvmport') ||
+      (this.device.port && this.device.port !== 443 ? String(this.device.port) : '');
+    return `${scheme}://${host}${port ? `:${port}` : ''}/vnc/vconsole?vck=${qs.get('VCSID') || ''}`;
+  }
+
+  /** restgui 7.x strips the URL token; it stays available in sessionStorage. */
+  private async readDellXsrfToken(wc: Electron.WebContents): Promise<string> {
+    const token = await wc
+      .executeJavaScript(
+        `(() => { try { const a = JSON.parse(sessionStorage.getItem('authData') || 'null'); return a && typeof a.token === 'string' ? a.token : ''; } catch { return ''; } })()`,
+        true,
+      )
+      .catch(() => '');
+    return typeof token === 'string' ? token : '';
+  }
+
   private async startDellWebConsole(): Promise<boolean> {
     if (!this.vnc) return false;
     this.dellPopup = null;
@@ -1161,9 +1182,18 @@ export class KvmSession {
     try {
       const current = wc.getURL();
       const base = current.split('#')[0];
-      if (!/restgui\/index\.html\?/.test(base)) return false;
-      const target = `${base}&vconsole`;
-      const token = /[?&]([a-f0-9]{16,})/i.exec(base)?.[1] || '';
+      // iDRAC 9 7.x rewrites the address bar to /restgui/ as soon as its SPA
+      // boots, dropping the ?<token> query; match the path, not the query.
+      if (!/\/restgui\//i.test(base)) return false;
+      const urlToken = /[?&]([a-f0-9]{16,})/i.exec(base)?.[1] || '';
+      const token = urlToken || (await this.readDellXsrfToken(wc));
+      if (!token) return false;
+      // The legacy &vconsole auto-launch expects the token as the first query
+      // parameter; rebuild it when the SPA has already stripped it.
+      const launchBase = base.includes('?')
+        ? base
+        : `${base.replace(/index\.html$/i, '').replace(/\/?$/, '/')}index.html?${token}`;
+      const target = `${launchBase}&vconsole`;
 
       // Fast path: ask the API directly with the page's XSRF token instead of
       // reloading the whole &vconsole SPA just to make it call this endpoint.
@@ -1183,8 +1213,7 @@ export class KvmSession {
           if (vcsid && key2) {
             const cookies = await wc.session.cookies.get({ url: base });
             const cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-            const scheme = this.device.scheme === 'http' ? 'ws' : 'wss';
-            const wsUrl = `${scheme}://${this.device.host}/vnc/vconsole?vck=${vcsid}`;
+            const wsUrl = this.dellConsoleWsUrl(qs);
             const url = this.vnc!.viewerUrlForWebSocket(wsUrl, cookie, key2);
             this.vncActive = true;
             this.vncUrl = this.withBackdrop(url);
@@ -1256,8 +1285,7 @@ export class KvmSession {
 
       const cookies = await wc.session.cookies.get({ url: base });
       const cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-      const scheme = this.device.scheme === 'http' ? 'ws' : 'wss';
-      const wsUrl = `${scheme}://${this.device.host}/vnc/vconsole?vck=${vcsid}`;
+      const wsUrl = this.dellConsoleWsUrl(qs);
       const url = this.vnc.viewerUrlForWebSocket(wsUrl, cookie, key2);
       this.vncActive = true;
       this.vncUrl = this.withBackdrop(url);

@@ -33,3 +33,15 @@
 - 在独立 viewer 窗口里 `window.postMessage(sessionData, origin)` 后，viewer 会创建 canvas 并尝试连接，但服务端返回 `Alert: Login denied`。
 - 工作正常的 popup viewer 的 WS：`wss://<ip>/vnc/vconsole?vck=<VCSID>`，首帧是自定义帧（`0xF7...`）再进入 `RFB 003.008`。
 - 结论：VCSID 很可能与打开 viewer 的 popup/opener 绑定，或是一次性会话；需要继续比对 RFB 认证帧或让 postMessage 来自 opener。
+
+## 2026-12-07 iDRAC 9 7.2.x（restgui SPA 重写）
+
+- 新 SPA 启动后立即 `history.replaceState` 去掉 `?<token>`，地址栏只剩
+  `https://<idrac>/restgui/`（登录后为 `/restgui/#/dashboard`）。
+- XSRF token 仍在 `sessionStorage.authData` 的 `token` 字段；URL 里已取不到。
+- 启动接口未变：`GET /sysmgmt/2015/server/vconsole`，响应 `Location` 形如
+  `https://<ip>:<kvmport>/restgui/vconsole/index.html?ip=…&kvmport=…&title=…&VCSID=…&VCSID2=…`
+- 控制台 WebSocket 也未变：`wss://<ip>:<kvmport>/vnc/vconsole?vck=<VCSID>`，
+  服务端仍以 `0xF7 0xB3` 请求 `VCSID2`。
+- 因此内嵌流程只需：从 `sessionStorage` 取 token 调启动接口，再按 `Location`
+  里的 `ip` / `kvmport` 连接 WebSocket，不需要加载新的 `/restgui/vconsole` 页面。
