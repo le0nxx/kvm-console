@@ -48,12 +48,41 @@ KVM Console 用**连接历史 + 网段扫描**代替设备台账，不强制命�
 
 戴尔虚拟控制台/虚拟介质通常需要 **Enterprise 许可证**。华为/超聚变新固件首次登录可能强制改密，程序会把页面交给你手动处理。
 
+### 已适配机型与固件版本
+
+第一张表是**拿到真机、控制台画面和键鼠都跑通**的组合；BIOS 版本取自开机自检画面或 Redfish `Systems/<id>.BiosVersion`。
+
+| 厂商 | 机型 | BMC 固件 | BIOS | 控制台方式 |
+|---|---|---|---|---|
+| 戴尔 | PowerEdge R660 | iDRAC9 7.2.2.0 | 2.12.2 | 网页 vconsole（WebSocket 桥接 noVNC） |
+| 浪潮 | NF5280-A7-A0-R0-00 | 2.31.00 | 2.22.1285（Aptio Setup - AMI） | AMI H5Viewer（内嵌 `viewer.html`） |
+| 浪潮 | NF5280-M7-A0-R0-00 | 新版 Web UI（Redfish 1.18） | 2.22.0057（ISBIOSv7） | 新版 SPA h5Viewer（内嵌 `#/console/h5Viewer`） |
+
+下面这些机型接入并识别过，但没逐台记录 BIOS 版本，控制台入口按同厂商流程处理：
+
+| 厂商 | 机型 | BMC 固件 | BIOS | 说明 |
+|---|---|---|---|---|
+| 戴尔 | PowerEdge T440 | iDRAC 7.00.00.185 | 2.29.2 | Redfish 已读取，控制台走 iDRAC9 网页 KVM 同一路径 |
+| 戴尔 | PowerEdge R750 / R740 | — | — | 网页 KVM |
+| 浪潮 | NF5280M6 | — | — | AMI 网页 KVM |
+| 超聚变 | 2288H V6 | — | — | HTML5 KVM |
+| 华为 | 2288H V5 | — | — | HTML5 KVM |
+
+补全一行只需两条命令：
+
+```bash
+curl -sk -u <用户>:<密码> https://<BMC>/redfish/v1/Systems | jq -r '.Members[].@odata.id'
+curl -sk -u <用户>:<密码> https://<BMC>/redfish/v1/Systems/<上一步的 id> | jq '{Model, BiosVersion}'
+```
+
+华为/超聚变把 `<id>` 换成 `Systems` 列表里返回的名字；BMC 自身的固件版本在 `Managers/<id>.FirmwareVersion`。浪潮老固件的 Redfish 可能不返回 `BiosVersion`，以开机画面的版本号为准。
+
 ## 安装
 
 ### Arch Linux
 
 ```bash
-sudo pacman -U kvm-console-2.3.19-1-x86_64.pkg.tar.zst
+sudo pacman -U kvm-console-2.3.20-1-x86_64.pkg.tar.zst
 kvm-console
 ```
 

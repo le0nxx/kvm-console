@@ -240,7 +240,17 @@ const VIEWER_PICTURE_MEASURE = `(() => {
     found.sort((a, b) => area(b) - area(a));
     c = found[0];
     window.__kvmViewerCanvas = c;
+    window.__kvmViewerSig = '';
   }
+  // The sweep writes a lot of styles; redo it only when the layout actually
+  // changed, otherwise the repaint lands in the middle of mouse movement.
+  const sig = [window.innerWidth, window.innerHeight, c.width, c.height,
+    document.querySelectorAll('canvas').length].join('x');
+  if (window.__kvmViewerSig === sig) {
+    document.documentElement.style.setProperty('overflow', 'hidden', 'important');
+    return window.__kvmViewerSize || null;
+  }
+  window.__kvmViewerSig = sig;
   const bg = window.__kvmBackdrop || '#fff';
   const head = document.head || document.documentElement;
   document.documentElement.style.setProperty('background', bg, 'important');
@@ -281,12 +291,14 @@ const VIEWER_PICTURE_MEASURE = `(() => {
     node = parent;
   }
   const r = c.getBoundingClientRect();
-  return {
+  const size = {
     nw: Math.max(1, Math.round(c.width || r.width)),
     nh: Math.max(1, Math.round(c.height || r.height)),
     cw: Math.round(r.width),
     ch: Math.round(r.height)
   };
+  window.__kvmViewerSize = size;
+  return size;
 })()`;
 
 /**
@@ -330,7 +342,14 @@ const VIEWER_PICTURE_CENTER = `(() => {
       if (!w || !h || !near(w, nw) || !near(h, nh)) continue;
       el.style.setProperty('pointer-events', 'auto');
       el.style.setProperty('z-index', '2');
-      place(el, x, y);
+      // AMI's cursor_canvas carries the mouse handlers but sits after the
+      // framebuffer in normal flow; shift it onto the picture, or every click
+      // lands on the framebuffer and nothing is forwarded.
+      const sameParent = el.offsetParent && el.offsetParent === c.offsetParent;
+      // Cancel the element's own layout offset so it lands exactly on the
+      // picture: rect = layout + translate, and we want both rects equal.
+      place(el, sameParent ? x - (el.offsetLeft - c.offsetLeft) : x,
+               sameParent ? y - (el.offsetTop - c.offsetTop) : y);
     }
     return { dx: x, dy: y, w: Math.round(r.width), h: Math.round(r.height) };
   };
@@ -2644,12 +2663,19 @@ export class KvmSession {
           }
           window.addEventListener('focus', () => setTimeout(focusBox, 0));
         }
+        // Without full access the firmware shows video but drops every mouse
+        // and key event, so keep asking while a stale session holds it (a
+        // sibling tab left behind, or a colleague's browser).
         const full = document.getElementById('request_full');
-        if (full && !window.master && (window.__kvmFullRequests || 0) < 5) {
-          // The request button lives in the toolbar the picture sweep hides, so
-          // its box is zero-sized: trigger it by reference, not by visibility.
-          window.__kvmFullRequests = (window.__kvmFullRequests || 0) + 1;
-          full.click();
+        if (full && !window.master) {
+          const now = Date.now();
+          if (now - (window.__kvmFullAt || 0) > 15000) {
+            // The request button lives in the toolbar the picture sweep hides,
+            // so its box is zero-sized: trigger it by reference.
+            window.__kvmFullAt = now;
+            window.__kvmFullRequests = (window.__kvmFullRequests || 0) + 1;
+            full.click();
+          }
         }
         // Absolute mode is what a graphical guest expects; the firmware only
         // sends the current mode once and a slave session never sees it.
