@@ -6,6 +6,7 @@ import os from 'node:os';
 import { promisify } from 'node:util';
 import { serverModel } from './redfish';
 import { VENDORS } from './store';
+import { detectVendor } from './vendor';
 import type { ScanHost, Scheme, VendorId } from './types';
 
 const execFileAsync = promisify(execFile);
@@ -114,15 +115,7 @@ export function hostsInCidr(cidr: string): string[] {
   return out;
 }
 
-export function detectVendor(text: string): VendorId | undefined {
-  const s = text.toLowerCase();
-  if (!s) return undefined;
-  if (/xfusion|fusion\s*server|超聚变/.test(s)) return 'xfusion';
-  if (/huawei|ibmc|华为/.test(s)) return 'huawei';
-  if (/dell|idrac|poweredge|戴尔/.test(s)) return 'dell';
-  if (/inspur|isbmc|浪潮|nf5280/.test(s)) return 'inspur';
-  return undefined;
-}
+export { detectVendor } from './vendor';
 
 interface HttpResult {
   status: number;

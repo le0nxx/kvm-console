@@ -35,7 +35,7 @@ import {
 import { autoGridFor, clampRect, gridRects } from './layout';
 import { sessionForWebContents, setFrameBackdrop } from './session';
 import { startMockBmc, type MockBmc } from './mock';
-import { hostCount, localSubnets, scanSubnet } from './scanner';
+import { detectVendor, hostCount, localSubnets, scanSubnet } from './scanner';
 import { ensureDellLicense, installLicenseFile } from './dell-license';
 import { VncBridge } from './vnc';
 import { runBmcTool, toolsAvailable } from './tools';
@@ -911,9 +911,24 @@ async function bootstrapDevice(id: string): Promise<void> {
   try {
     const client = new RedfishClient(`${device.scheme}://${device.host}:${device.port}`, device.username, password);
     if (await client.available()) {
-      const root = await client.getJson<{ Vendor?: string; Product?: string }>('/redfish/v1');
-      if (vendor === 'generic' && /dell|idrac|poweredge/i.test(`${root?.Vendor ?? ''} ${root?.Product ?? ''}`)) {
-        vendor = 'dell';
+      const root = await client.getJson<{
+        Vendor?: string;
+        Product?: string;
+        Oem?: { Public?: { Manufacturer?: string; Model?: string }; Dell?: unknown };
+      }>('/redfish/v1');
+      // The same address can later answer for another machine, so trust what
+      // this BMC reports over the vendor remembered for that IP.
+      const fingerprint = [
+        root?.Vendor,
+        root?.Product,
+        root?.Oem?.Public?.Manufacturer,
+        root?.Oem?.Public?.Model,
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const guessed = detectVendor(fingerprint);
+      if (guessed && guessed !== vendor) {
+        vendor = guessed;
         store.updateMeta(id, { vendor });
         manager.get(id)?.patchDevice({ vendor });
       }

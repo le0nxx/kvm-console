@@ -47,5 +47,6 @@ test('detectVendor recognises the big four', () => {
   assert.equal(detectVendor('xFusion FusionServer'), 'xfusion');
   assert.equal(detectVendor('Dell Inc. PowerEdge R750'), 'dell');
   assert.equal(detectVendor('Inspur NF5280M6'), 'inspur');
+  assert.equal(detectVendor('IEIT SYSTEMS NF5280-A7-A0-R0-00'), 'inspur');
   assert.equal(detectVendor('unknown vendor'), undefined);
 });

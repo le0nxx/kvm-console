@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Device, DeviceInput, PublicDevice, VendorId } from './types';
+import { detectVendor } from './vendor';
 
 export interface VendorPreset {
   id: VendorId;
@@ -74,17 +75,39 @@ export class Store {
 
   /** Legacy Dell records were switched to VNC by the old auto-fallback. Default them back to Web KVM once; VNC remains a manual choice. */
   private migrate(): void {
-    if (this.data.migrations?.dellVncToWeb) return;
-    let changed = false;
-    for (const d of this.data.devices) {
-      if (d.vendor === 'dell' && d.mode === 'vnc') {
-        d.mode = 'web';
-        changed = true;
+    let touched = false;
+    if (!this.data.migrations?.dellVncToWeb) {
+      for (const d of this.data.devices) {
+        if (d.vendor === 'dell' && d.mode === 'vnc') {
+          d.mode = 'web';
+          touched = true;
+        }
       }
+      this.data.migrations = { ...this.data.migrations, dellVncToWeb: true };
+      touched = true;
     }
-    this.data.migrations = { ...this.data.migrations, dellVncToWeb: true };
-    if (changed) this.persist();
-    else if (this.data.devices.length) this.persist();
+    // An address can answer for another machine later; records that still
+    // carry the previous machine's model name (a Dell name on an Inspur, ...)
+    // would keep mislabelling it, so retitle them from the stored model.
+    if (!this.data.migrations?.vendorNameFix) {
+      for (const d of this.data.devices) {
+        if (d.model && this.nameFromOtherVendor(d.name, d.vendor)) {
+          d.name = d.model;
+          touched = true;
+        }
+      }
+      this.data.migrations = { ...this.data.migrations, vendorNameFix: true };
+      touched = true;
+    }
+    if (touched) this.persist();
+  }
+
+  /** True when the label names another vendor's machine (e.g. "PowerEdge R660" on an Inspur). */
+  private nameFromOtherVendor(name: string | undefined, vendor: VendorId): boolean {
+    const label = (name || '').trim();
+    if (!label) return false;
+    const guessed = detectVendor(label);
+    return !!guessed && guessed !== vendor;
   }
 
   private load(): void {
@@ -302,14 +325,34 @@ export class Store {
   ): void {
     const d = this.get(id);
     if (!d) return;
-    if (patch.serial !== undefined) d.serial = patch.serial;
-    if (patch.vnc !== undefined) d.vnc = patch.vnc;
-    if (patch.model !== undefined && patch.model) {
-      d.model = patch.model;
-      // Unnamed devices are titled by model, matching freshly scanned ones.
-      if (!d.name) d.name = patch.model;
+    // Addresses get reused: the machine now answering on this IP may be a
+    // different one, and its tab must not keep the previous model's name.
+    const nextSerial = (patch.serial || '').trim();
+    const nextModel = (patch.model || '').trim();
+    const serialChanged =
+      !!nextSerial && !!d.serial && nextSerial.toUpperCase() !== d.serial.trim().toUpperCase();
+    const modelChanged = !!nextModel && !!d.model && nextModel !== d.model;
+    if (serialChanged || modelChanged) {
+      const autoName =
+        !d.name || d.name === d.model || this.nameFromOtherVendor(d.name, patch.vendor || d.vendor);
+      if (nextSerial) d.serial = nextSerial;
+      if (nextModel) d.model = nextModel;
+      if (patch.vendor) d.vendor = patch.vendor;
+      if (autoName && d.model) d.name = d.model;
+      // Licence, VNC profile and mode were learned for the old machine.
+      d.license = undefined;
+      d.vnc = undefined;
+      d.mode = undefined;
+    } else {
+      if (patch.serial !== undefined) d.serial = patch.serial;
+      if (patch.model !== undefined && patch.model) {
+        d.model = patch.model;
+        // Unnamed devices are titled by model, matching freshly scanned ones.
+        if (!d.name) d.name = patch.model;
+      }
+      if (patch.vendor) d.vendor = patch.vendor;
     }
-    if (patch.vendor) d.vendor = patch.vendor;
+    if (patch.vnc !== undefined) d.vnc = patch.vnc;
     if (patch.license !== undefined) d.license = patch.license;
     if (!d.ephemeral) this.persist();
   }

@@ -626,6 +626,13 @@ export class KvmSession {
         };
       }
       if (!url || url === 'about:blank') return { action: 'deny' };
+      // IEIT/Inspur's newer UI opens its console as an SPA route popup
+      // (`#/console/h5Viewer`) instead of a viewer.html page.
+      if (sameOrigin && /(?:#|\/)console\/h5Viewer(?:[?#]|$)/i.test(url)) {
+        this.setState('kvm', '正在打开 HTML5 控制台');
+        void this.embedViewer(url);
+        return { action: 'deny' };
+      }
       if (/\/restgui\//i.test(url) && !/\/restgui\/(js|css|images?)\//i.test(url)) {
         this.dellPopup = url;
         this.setState('kvm', '正在打开 iDRAC 控制台');
@@ -764,7 +771,11 @@ export class KvmSession {
       const timer = setTimeout(() => done(new Error('页面加载超时（25s）')), 25000);
       wc.once('did-finish-load', onLoad);
       wc.on('did-fail-load', onFail);
-      wc.loadURL(url).catch((err: Error) => done(err));
+      // A login page that immediately routes (e.g. `#login`) aborts the first
+      // load; the follow-up navigation finishes it, so -3 is not a failure.
+      wc.loadURL(url).catch((err: Error) => {
+        if (!/ERR_ABORTED/.test(err.message)) done(err);
+      });
     });
     await this.decorateFrame();
     await this.patchPopupBridge();
@@ -1050,6 +1061,22 @@ export class KvmSession {
     return 'not-found';
   }
 
+  /** Re-click the login button after a notice was dismissed over the form. */
+  private async submitLoginAgain(): Promise<void> {
+    for (const frame of this.framesInPage()) {
+      const visible = await this.frameExec<boolean>(
+        frame,
+        `!![...document.querySelectorAll('input[type=password]')].find((e) => {
+           const r = e.getBoundingClientRect();
+           return r.width > 4 && r.height > 4;
+         })`,
+        1500,
+      );
+      if (!visible) continue;
+      await this.frameExec(frame, submitLoginScript(), 3000);
+    }
+  }
+
   private resolveCredentials(pageTitle: string): { username: string; password: string } {
     let vendor = this.device.vendor;
     if (vendor === 'generic') {
@@ -1072,6 +1099,13 @@ export class KvmSession {
     if (!probe) {
       this.detail = '无法读取登录页';
       return 'manual';
+    }
+
+    // Some firmware raises a default-password / security notice over the
+    // login form; its overlay swallows the click on "Log in".
+    if (probe.hasPassword) {
+      const notice = await this.run<string | null>(dismissPostLoginScript(), 4000);
+      if (notice) await sleep(400);
     }
 
     // Consent screens come first on some firmware; SPA forms render late; the
@@ -1145,6 +1179,7 @@ export class KvmSession {
 
     // Login redirects complete quickly; poll fast at first and back off while
     // the SPA finishes booting instead of waiting 700 ms per look.
+    let noticeRetried = false;
     for (let i = 0; i < 40; i++) {
       await sleep(i < 12 ? 250 : 500);
       if (!(await this.hasPasswordAnywhere())) {
@@ -1153,6 +1188,16 @@ export class KvmSession {
           return 'manual';
         }
         return 'ok';
+      }
+      // Some firmware raises its default-password notice only after the first
+      // click; the overlay then swallows every later click on "Log in".
+      if (!noticeRetried && i >= 4) {
+        noticeRetried = true;
+        const notice = await this.run<string | null>(dismissPostLoginScript(), 2500);
+        if (notice) {
+          await sleep(300);
+          await this.submitLoginAgain();
+        }
       }
     }
 
@@ -1767,6 +1812,11 @@ export class KvmSession {
       // The vendor may have opened its console popup while we were waiting.
       if (this.external) {
         this.setState('ready', 'HTML5 控制台已在新窗口打开');
+        return;
+      }
+      // ...or it handed the popup to the embedded viewer after we got here.
+      if (this.viewerActive) {
+        await this.waitForViewerFrame();
         return;
       }
       // framesInPage() already includes the top frame, so probe each once, in parallel.
@@ -2470,7 +2520,8 @@ export class KvmSession {
           window.open = function (url, name, features) {
             try {
               const abs = new URL(String(url || ''), location.href).href;
-              if ((name === 'H5Viewer' || /[/]viewer[.]html(?:[?#]|$)/i.test(abs)) &&
+              if ((name === 'H5Viewer' || /[/]viewer[.]html(?:[?#]|$)/i.test(abs) ||
+                   /console[/]h5Viewer(?:[?#/]|$)/i.test(abs)) &&
                   window.__kvmHost && window.__kvmHost.embedViewer) {
                 window.__kvmHost.embedViewer(abs);
                 return { moveTo: function () {}, resizeTo: function () {}, focus: function () {},

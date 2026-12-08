@@ -6,18 +6,19 @@ const { dismissPostLoginScript, ibmcHtml5Script, launchKvmScript } = require('..
 
 const VISIBLE = () => ({ visibility: 'visible', display: 'block', opacity: '1' });
 
-function element({ id = '', className = '', title = '', text = '' } = {}) {
+function element({ id = '', className = '', title = '', text = '', href = null } = {}) {
   return {
     id,
     className,
     title,
     text,
+    href,
     disabled: false,
     children: [],
     innerText: text,
     value: '',
     getBoundingClientRect: () => ({ width: 40, height: 20 }),
-    getAttribute: (name) => (name === 'title' ? title : null),
+    getAttribute: (name) => (name === 'title' ? title : name === 'href' ? href : null),
     matches: () => true,
     click: () => {},
   };
@@ -111,6 +112,76 @@ test('generic launcher prefers an HTML5 entry over a Java one', async () => {
   assert.equal(res.ok, true);
   assert.equal(h5.clicks, 1);
   assert.equal(java.clicks, undefined);
+});
+
+/**
+ * AMI/IEIT KVM page: the visible "KVM" menu label only expands a submenu, the
+ * console starts from a "Launch H5Viewer" button (optionally behind a route).
+ */
+function launcherPage({ items, route = null }) {
+  for (const item of items) {
+    item.click = () => { item.clicks = (item.clicks || 0) + 1; };
+  }
+  let hash = '#dashboard';
+  let routeOpened = !route;
+  const location = {
+    href: 'https://192.168.8.12/',
+    get hash() { return hash; },
+    set hash(value) {
+      hash = value;
+      if (value === route) routeOpened = true;
+    },
+  };
+  const document = {
+    title: 'Management System',
+    body: { innerText: '' },
+    querySelectorAll(selector) {
+      if (selector === 'a[href]') return items.filter((el) => el.href);
+      return items.filter((el) => !el.hiddenUntilRoute || routeOpened);
+    },
+    getElementById: (id) => items.find((el) => el.id === id) || null,
+  };
+  return {
+    document,
+    location,
+    sessionStorage: { setItem() {} },
+    localStorage: { setItem() {} },
+    getComputedStyle: VISIBLE,
+    setTimeout: (fn) => setImmediate(fn),
+    setImmediate,
+    console,
+    Promise,
+    Date: { now: () => 0 },
+  };
+}
+
+test('generic launcher clicks Launch H5Viewer instead of the KVM menu label', async () => {
+  const menu = element({ id: 'menu-kvm', text: 'KVM' });
+  const h5 = element({ id: 'download', text: 'Launch H5Viewer' });
+  const java = element({ id: 'downloadJnpl', text: 'Launch JavaKVM' });
+  const env = launcherPage({ items: [menu, h5, java] });
+
+  const res = await vm.runInNewContext(launchKvmScript(), env);
+
+  assert.equal(res.ok, true);
+  assert.equal(h5.clicks, 1);
+  assert.equal(menu.clicks, undefined, 'the menu label does not start a console');
+  assert.equal(java.clicks, undefined, 'JavaKVM is never opened');
+});
+
+test('generic launcher follows the collapsed console route before clicking', async () => {
+  const menu = element({ id: 'menu-kvm', text: 'KVM' });
+  const link = element({ id: 'console-redirection', text: 'Console Redirection', href: '#remote_control/kvm' });
+  const h5 = element({ id: 'download', text: 'Launch H5Viewer' });
+  h5.hiddenUntilRoute = true;
+  const env = launcherPage({ items: [menu, link, h5], route: '#remote_control/kvm' });
+
+  const res = await vm.runInNewContext(launchKvmScript(), env);
+
+  assert.equal(res.ok, true);
+  assert.equal(h5.clicks, 1);
+  assert.equal(menu.clicks, undefined);
+  assert.equal(env.location.hash, '#remote_control/kvm');
 });
 
 /** Tiny DOM for the injected notice script: tags, text, visibility, clicks. */

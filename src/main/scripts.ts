@@ -131,6 +131,41 @@ export function launchKvmScript(): string {
       return { ok: true, label: 'KVM', viaMenu: false, url: location.href };
     }
 
+    // IEIT/Inspur (AMI-branded and newer SPA) label the HTML5 console button
+    // "Launch H5Viewer"; the menu label above it ("KVM") is not a link, so a
+    // text match there only expands a submenu and never starts the console.
+    const LAUNCH = /^(launch|start|open)\\s+(h5\\s*viewer|html\\s*5|kvm)\\b/i;
+    const launchEntry = () => [...document.querySelectorAll('button,a,[role=button],input[type=button]')]
+      .filter((el) => __vis(el) && !off(el))
+      .filter((el) => !JAVA.test(__text(el)))
+      .find((el) => LAUNCH.test(__text(el).trim()));
+    const started = async (el) => {
+      const label = __text(el).trim().slice(0, 40);
+      el.click();
+      await __sleep(600);
+      return { ok: true, label, viaMenu: false, url: location.href };
+    };
+    const launch = launchEntry();
+    if (launch) return started(launch);
+
+    // The console page may sit behind a route whose menu entry is collapsed:
+    // AMI uses #remote_control/kvm, the newer SPA uses #/service/kvm.
+    // Follow the link when the page exposes one, otherwise try those routes.
+    const ROUTE = /(?:^|[/#])(remote_control\\/kvm|service\\/kvm|kvm)(?:$|[?#/])/i;
+    const hrefs = [...document.querySelectorAll('a[href]')]
+      .map((a) => String(a.getAttribute('href') || ''))
+      .filter((href) => ROUTE.test(href));
+    for (const href of [...new Set([...hrefs, '#remote_control/kvm', '#/service/kvm'])]) {
+      const next = href.includes('#') ? href.slice(href.indexOf('#')) : href;
+      if (location.hash === next) continue;
+      try { location.hash = next; } catch (e) { continue; }
+      for (let i = 0; i < 8; i++) {
+        await __sleep(500);
+        const btn = launchEntry();
+        if (btn) return { ...(await started(btn)), viaMenu: true };
+      }
+    }
+
     let el = pick(/^start\\s+(the\\s+)?virtual\\s+console$/i) || pick(KVM);
     let viaMenu = false;
     if (!el) {
@@ -439,13 +474,23 @@ export function dismissPostLoginScript(): string {
       /不再显示/,
       /不再提醒/
     ];
-    const generic = /^(ok|i understand|got it|continue|close|cancel|确定|知道了|我已知晓|关闭|取消|继续)$/i;
+    const generic = /^(ok|i understand|got it|continue|close|confirm|确定|确认|知道了|我已知晓|关闭|取消|继续)$/i;
     const unsafe = [/change password/i, /change\\s*now/i, /^设置/, /^保存/, /^提交/, /立即/];
     // The login page keeps its own password input in the same subtree while
-    // the notice is up, so only a field the user could type into counts.
+    // the notice is up, so only a field the user could type into counts. A
+    // dialog only owns the fields inside it — the login form behind the
+    // overlay is not part of the notice.
+    const dialogOf = (el) => {
+      for (let p = el; p && p !== document.body; p = p.parentElement) {
+        if (p.matches && p.matches('.el-dialog,.el-message-box,[role=dialog],.modal,.ant-modal')) return p;
+      }
+      return null;
+    };
     const hasPasswordField = (el) => {
       const visible = (root) =>
         [...root.querySelectorAll('input[type=password]')].some(__vis);
+      const dialog = dialogOf(el);
+      if (dialog) return visible(dialog);
       let p = el;
       for (let d = 0; d < 6 && p; d++, p = p.parentElement) {
         if (p.querySelectorAll && visible(p)) return true;
