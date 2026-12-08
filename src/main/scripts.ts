@@ -151,18 +151,28 @@ export function launchKvmScript(): string {
     // The console page may sit behind a route whose menu entry is collapsed:
     // AMI uses #remote_control/kvm, the newer SPA uses #/service/kvm.
     // Follow the link when the page exposes one, otherwise try those routes.
-    const ROUTE = /(?:^|[/#])(remote_control\\/kvm|service\\/kvm|kvm)(?:$|[?#/])/i;
+    const ROUTE = /(?:^|[/#])(remote_control\\/kvm|service\\/kvm)(?:$|[?#/])/i;
     const hrefs = [...document.querySelectorAll('a[href]')]
       .map((a) => String(a.getAttribute('href') || ''))
       .filter((href) => ROUTE.test(href));
-    for (const href of [...new Set([...hrefs, '#remote_control/kvm', '#/service/kvm'])]) {
+    // AMI uses #remote_control/kvm, the newer single-page UI #/service/kvm.
+    // Visiting the other one paints that UI's 404 page, so order by which UI
+    // this is instead of always trying the same route first.
+    const spa = Boolean(document.getElementById('app') ||
+      (typeof window !== 'undefined' && window.__VUE__));
+    const fallbacks = spa
+      ? ['#/service/kvm', '#remote_control/kvm']
+      : ['#remote_control/kvm', '#/service/kvm'];
+    for (const href of [...new Set([...hrefs, ...fallbacks])]) {
       const next = href.includes('#') ? href.slice(href.indexOf('#')) : href;
       if (location.hash === next) continue;
       try { location.hash = next; } catch (e) { continue; }
-      for (let i = 0; i < 8; i++) {
-        await __sleep(500);
+      for (let i = 0; i < 6; i++) {
+        await __sleep(400);
         const btn = launchEntry();
         if (btn) return { ...(await started(btn)), viaMenu: true };
+        // Unmatched route: the SPA is showing its 404 page, stop waiting.
+        if (document.querySelector && document.querySelector('.no-page, .page-not-found')) break;
       }
     }
 

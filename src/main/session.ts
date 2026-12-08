@@ -221,6 +221,131 @@ export const CONSOLE_PICTURE_SCRIPT = `(() => {
   return result;
 })()`;
 
+/**
+ * Embedded vendor console (AMI viewer.html, IEIT h5Viewer): hide the chrome and
+ * report the framebuffer size. The picture is scaled with page zoom, never a
+ * CSS transform — these viewers derive the pointer position from
+ * getBoundingClientRect(), so a CSS scale makes the cursor drift away from the
+ * mouse, while page zoom keeps CSS pixels and pointer coordinates aligned.
+ */
+const VIEWER_PICTURE_MEASURE = `(() => {
+  const area = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 32 && r.height > 32 ? r.width * r.height : 0;
+  };
+  let c = window.__kvmViewerCanvas;
+  if (!c || !c.isConnected) {
+    const found = [...document.querySelectorAll('canvas')].filter((el) => area(el) > 0);
+    if (!found.length) return null;
+    found.sort((a, b) => area(b) - area(a));
+    c = found[0];
+    window.__kvmViewerCanvas = c;
+  }
+  const bg = window.__kvmBackdrop || '#fff';
+  const head = document.head || document.documentElement;
+  document.documentElement.style.setProperty('background', bg, 'important');
+  if (document.body) document.body.style.setProperty('background', bg, 'important');
+  let sheet = document.getElementById('__kvm_viewer_fit');
+  if (!sheet) {
+    sheet = document.createElement('style');
+    sheet.id = '__kvm_viewer_fit';
+    head.appendChild(sheet);
+  }
+  sheet.textContent =
+    'html,body{overflow:hidden !important;margin:0 !important;padding:0 !important;' +
+    'height:100% !important;background:' + bg + ' !important;}' +
+    '::-webkit-scrollbar{display:none !important;width:0 !important;height:0 !important;}';
+  let node = c;
+  for (let depth = 0; depth < 14 && node && node !== document.body; depth++) {
+    const parent = node.parentElement;
+    if (!parent) break;
+    for (const sibling of [...parent.children]) {
+      if (sibling === node || sibling.contains(c)) continue;
+      if (sibling.matches && sibling.matches('input, textarea, select')) {
+        sibling.style.setProperty('position', 'fixed', 'important');
+        sibling.style.setProperty('left', '-4000px', 'important');
+        sibling.style.setProperty('top', '0', 'important');
+        sibling.style.setProperty('opacity', '0', 'important');
+        continue;
+      }
+      if (sibling.matches && sibling.matches('canvas, video')) continue;
+      sibling.style.setProperty('display', 'none', 'important');
+    }
+    parent.style.removeProperty('display');
+    parent.style.setProperty('overflow', 'visible', 'important');
+    parent.style.setProperty('padding', '0', 'important');
+    parent.style.setProperty('margin', '0', 'important');
+    parent.style.setProperty('border', '0', 'important');
+    parent.style.setProperty('background', bg, 'important');
+    parent.style.setProperty('box-shadow', 'none', 'important');
+    node = parent;
+  }
+  const r = c.getBoundingClientRect();
+  return {
+    nw: Math.max(1, Math.round(c.width || r.width)),
+    nh: Math.max(1, Math.round(c.height || r.height)),
+    cw: Math.round(r.width),
+    ch: Math.round(r.height)
+  };
+})()`;
+
+/**
+ * Centring translate after the zoom. The shift is tracked separately because
+ * the vendor also positions/centres its canvas: the rect already contains our
+ * own translate, so it has to be subtracted before the next correction or the
+ * picture would drift further away on every sweep.
+ */
+const VIEWER_PICTURE_CENTER = `(() => {
+  const apply = () => {
+    const c = window.__kvmViewerCanvas;
+    if (!c || !c.isConnected) return null;
+    // The picture can be a pixel taller than the pane; keep that from
+    // summoning scrollbars over the console.
+    document.documentElement.style.setProperty('overflow', 'hidden', 'important');
+    if (document.body) document.body.style.setProperty('overflow', 'hidden', 'important');
+    const near = (a, b) => Math.abs(a - b) <= Math.max(4, b * 0.1);
+    const shift = window.__kvmViewerShift || { x: 0, y: 0 };
+    const r = c.getBoundingClientRect();
+    // The vendor centres its own canvas too, so subtract the shift we already
+    // applied instead of feeding it back into the next correction.
+    const baseLeft = r.left - shift.x;
+    const baseTop = r.top - shift.y;
+    const x = Math.round((window.innerWidth - r.width) / 2 - baseLeft);
+    const y = Math.round((window.innerHeight - r.height) / 2 - baseTop);
+    const place = (el, tx, ty) => {
+      const next = tx || ty ? 'translate(' + tx + 'px,' + ty + 'px)' : '';
+      if (el.style.transform !== next) {
+        el.style.transformOrigin = 'top left';
+        el.style.transform = next;
+      }
+    };
+    place(c, x, y);
+    window.__kvmViewerShift = { x, y };
+    const nw = c.videoWidth || c.width;
+    const nh = c.videoHeight || c.height;
+    for (const el of document.querySelectorAll('canvas, video')) {
+      if (el === c) continue;
+      const w = el.videoWidth || el.width;
+      const h = el.videoHeight || el.height;
+      if (!w || !h || !near(w, nw) || !near(h, nh)) continue;
+      el.style.setProperty('pointer-events', 'auto');
+      el.style.setProperty('z-index', '2');
+      place(el, x, y);
+    }
+    return { dx: x, dy: y, w: Math.round(r.width), h: Math.round(r.height) };
+  };
+  const result = apply();
+  // The viewer re-lays its canvas out after a zoom or a size change; keep the
+  // window aligned instead of only fixing it once.
+  if (!window.__kvmViewerTimer) {
+    window.__kvmViewerTimer = setInterval(() => {
+      if (window.__kvmPicturePause) return;
+      try { apply(); } catch (e) { /* page replaced the canvas */ }
+    }, 1200);
+  }
+  return result;
+})()`;
+
 /** Resolves true when a TCP port accepts a connection within `timeoutMs`. */
 function tcpOpen(host: string, port: number, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -385,6 +510,8 @@ export class KvmSession {
   private backdrop = frameBackdrop;
   private healthPollTimer?: NodeJS.Timeout;
   private viewerInputTimer?: NodeJS.Timeout;
+  private viewerFitTimer?: NodeJS.Timeout;
+  private viewerFitBusy = false;
   private healthClient?: RedfishClient;
   private healthSystemPath?: string | null;
   private healthState: HealthState = 'unknown';
@@ -2119,9 +2246,67 @@ export class KvmSession {
    * edge aligned to the pane, leftover width kept as plain white margins and
    * any excess height clipped at the bottom.
    */
-  private async fitConsolePicture(): Promise<boolean> {
+  /**
+   * Embedded vendor viewer: page zoom instead of a CSS scale, because these
+   * viewers compute the pointer position from the canvas rect.
+   */
+  private async fitEmbeddedViewer(rect: Rect, quiet = false): Promise<boolean> {
+    const viewer = this.viewer;
+    if (!viewer || viewer.webContents.isDestroyed()) return false;
+    const wc = viewer.webContents;
+    const measured = await this.frameExec<{ nw: number; nh: number; cw: number; ch: number }>(
+      wc.mainFrame,
+      `window.__kvmBackdrop = ${JSON.stringify(this.backdrop)};\n${VIEWER_PICTURE_MEASURE}`,
+      4000,
+    );
+    if (!measured) return false;
+    let size = measured;
+    let zoom = 1;
+    try {
+      zoom = wc.getZoomFactor();
+    } catch {
+      return false;
+    }
+    const startZoom = zoom;
+    // The viewer re-sizes its framebuffer when the viewport changes, so the
+    // zoom has to be solved again until it settles (usually two passes).
+    for (let pass = 0; pass < 4; pass++) {
+      const k = fitScale(size.nw, size.nh, rect.width, rect.height);
+      // Floor, not round: half a percent of overflow crops the guest's
+      // bottom edge, while a margin is invisible on the themed backdrop.
+      const next = Math.max(0.15, Math.min(1.5, Math.floor(k * 100) / 100));
+      if (Math.abs(next - zoom) < 0.01) break;
+      try {
+        wc.setZoomFactor(next);
+      } catch {
+        return false;
+      }
+      zoom = next;
+      await sleep(120);
+      const again = await this.frameExec<{ nw: number; nh: number; cw: number; ch: number }>(
+        wc.mainFrame,
+        `window.__kvmBackdrop = ${JSON.stringify(this.backdrop)};\n${VIEWER_PICTURE_MEASURE}`,
+        4000,
+      );
+      if (!again) break;
+      size = again;
+    }
+    const centred = await this.frameExec<{ dx: number; dy: number; w: number; h: number }>(
+      wc.mainFrame,
+      VIEWER_PICTURE_CENTER,
+      3000,
+    );
+    if (!centred) return false;
+    if (!quiet || Math.abs(zoom - startZoom) > 0.005) {
+      debugSession({ event: 'fit-picture', id: this.id, viewer: true, zoom, ...size, ...centred });
+    }
+    return true;
+  }
+
+  private async fitConsolePicture(rect?: Rect): Promise<boolean> {
     const wc = this.activeContents();
     if (wc.isDestroyed()) return false;
+    if (this.viewerActive && rect) return this.fitEmbeddedViewer(rect);
     let zoomed = false;
     try {
       if (Math.abs(wc.getZoomFactor() - 1) > 0.001) {
@@ -2171,7 +2356,7 @@ export class KvmSession {
       await this.paintPageBackdrop(wc);
       let fitted = false;
       try {
-        fitted = await this.fitConsolePicture();
+        fitted = await this.fitConsolePicture(rect);
       } catch (err) {
         debugSession({ event: 'apply-fit-error', id: this.id, message: String(err) });
       }
@@ -2363,6 +2548,7 @@ export class KvmSession {
     this.setState('ready', 'HTML5 控制台（内嵌）');
     void this.dismissPostLogin();
     this.startViewerInputGuard();
+    this.startViewerFitWatch();
     this.hooks.onUpdate(this);
     try {
       await viewer.webContents.loadURL(target.toString());
@@ -2396,6 +2582,31 @@ export class KvmSession {
     };
     tick();
     this.viewerInputTimer = setInterval(tick, 4000);
+  }
+
+  /**
+   * The embedded viewer re-sizes its framebuffer after a zoom or a pane
+   * resize; re-solve the zoom until it stops changing, otherwise the picture
+   * ends up cropped or letterboxed inside the tile.
+   */
+  private startViewerFitWatch(): void {
+    if (this.viewerFitTimer) return;
+    this.viewerFitTimer = setInterval(() => {
+      if (this.disposed || !this.viewerActive || this.state !== 'ready') return;
+      const rect = this.lastRect;
+      if (!rect || this.viewerFitBusy) return;
+      this.viewerFitBusy = true;
+      void this.fitEmbeddedViewer(rect, true)
+        .catch(() => undefined)
+        .finally(() => {
+          this.viewerFitBusy = false;
+        });
+    }, 1500);
+  }
+
+  private stopViewerFitWatch(): void {
+    if (this.viewerFitTimer) clearInterval(this.viewerFitTimer);
+    this.viewerFitTimer = undefined;
   }
 
   private stopViewerInputGuard(): void {
@@ -3741,6 +3952,7 @@ export class KvmSession {
     }
     this.stopHealth();
     this.stopViewerInputGuard();
+    this.stopViewerFitWatch();
     if (this.fitRetry) clearTimeout(this.fitRetry);
     this.fitRetry = undefined;
     if (this.manualTimer) clearInterval(this.manualTimer);
