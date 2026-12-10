@@ -204,6 +204,35 @@ export interface ScanHooks {
   isCancelled: () => boolean;
 }
 
+export interface KnownHost {
+  username: string;
+  password: string;
+  model?: string;
+  serial?: string;
+}
+
+function knownAt(known: Record<string, KnownHost | KnownHost[]> | undefined, ip: string): KnownHost[] {
+  const entry = known?.[ip];
+  if (!entry) return [];
+  return Array.isArray(entry) ? entry : [entry];
+}
+
+/** Which saved record this host is: serial first, then model. */
+function pickKnown(list: KnownHost[], host: { serial?: string; model?: string }): KnownHost | undefined {
+  if (list.length <= 1) return list[0];
+  const sn = (host.serial || '').trim().toUpperCase();
+  if (sn) {
+    const bySerial = list.find((k) => (k.serial || '').trim().toUpperCase() === sn);
+    if (bySerial) return bySerial;
+  }
+  const model = (host.model || '').trim().toLowerCase();
+  if (model) {
+    const byModel = list.find((k) => (k.model || '').trim().toLowerCase() === model);
+    if (byModel) return byModel;
+  }
+  return undefined;
+}
+
 function candidateCredentials(vendor: VendorId | undefined): Array<{ u: string; p: string }> {
   if (vendor) {
     const preset = VENDORS.find((v) => v.id === vendor);
@@ -225,7 +254,8 @@ export async function scanSubnet(
   hooks: ScanHooks,
   options: {
     tryCredentials?: boolean;
-    known?: Record<string, { username: string; password: string; model?: string; serial?: string }>;
+    /** Saved records per address: several machines can share one address. */
+    known?: Record<string, KnownHost | KnownHost[]>;
   } = {},
 ): Promise<ScanHost[]> {
   const hosts = hostsInCidr(cidr);
@@ -276,11 +306,11 @@ export async function scanSubnet(
         host.vendor = detectVendor(vendorText);
         host.title = identity.Product || identity.Vendor;
         if (identity.SerialNumber) host.serial = String(identity.SerialNumber);
-        const known = options.known?.[entry.ip];
-        if (known) {
-          host.savedUsername = known.username;
-          if (known.serial && !host.serial) host.serial = known.serial;
-          if (known.model && !host.model) host.model = known.model;
+        const knownList = knownAt(options.known, entry.ip);
+        if (knownList.length === 1) {
+          host.savedUsername = knownList[0].username;
+          if (knownList[0].serial && !host.serial) host.serial = knownList[0].serial;
+          if (knownList[0].model && !host.model) host.model = knownList[0].model;
         }
         const oemSerial =
           identity.Oem?.Dell?.ServiceTag ??
@@ -302,8 +332,9 @@ export async function scanSubnet(
 
         if (options.tryCredentials !== false) {
           const creds = candidateCredentials(host.vendor);
-          const known = options.known?.[entry.ip];
-          if (known) creds.unshift({ u: known.username, p: known.password });
+          for (const known of knownList.slice().reverse()) {
+            creds.unshift({ u: known.username, p: known.password });
+          }
           for (const cred of creds) {
             if (hooks.isCancelled()) break;
             try {
@@ -316,7 +347,9 @@ export async function scanSubnet(
                 const isDefault = candidateCredentials(host.vendor).some(
                   (c) => c.u === cred.u && c.p === cred.p,
                 );
-                host.savedCredential = Boolean(known && cred.u === known.username && !isDefault);
+                host.savedCredential = Boolean(
+                  !isDefault && knownList.some((k) => k.username === cred.u && k.password === cred.p),
+                );
                 host.saved = host.savedCredential;
                 try {
                   const parsed = JSON.parse(systems.body);
@@ -335,6 +368,12 @@ export async function scanSubnet(
                   }
                 } catch {
                   /* model detail optional */
+                }
+                const matched = pickKnown(knownList, host);
+                if (matched) {
+                  host.savedUsername = matched.username;
+                  if (matched.serial && !host.serial) host.serial = matched.serial;
+                  if (matched.model && !host.model) host.model = matched.model;
                 }
                 break;
               }

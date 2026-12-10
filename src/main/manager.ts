@@ -47,6 +47,7 @@ export class SessionManager {
           onDownload: (id, event) => this.onDownload?.(id, event),
           onShortcutInput: (input) => this.onShortcutInput?.(input),
           onConsoleContents: (wc) => this.onConsoleContents?.(wc),
+          onReconnect: (id) => this.restart(id),
         },
         this.vnc,
       );
@@ -99,6 +100,11 @@ export class SessionManager {
     if (fresh) void fresh.start();
   }
 
+  /** Rebuild every open tile from scratch, matching close + reopen. */
+  restartAll(): void {
+    for (const id of [...this.sessions.keys()]) this.restart(id);
+  }
+
   async prewarmOpen(concurrency = 3): Promise<void> {
     const queue = this.order();
     const workers = Array.from({ length: Math.min(Math.max(1, concurrency), queue.length) }, async () => {
@@ -109,10 +115,6 @@ export class SessionManager {
       }
     });
     await Promise.all(workers);
-  }
-
-  async reconnectAll(): Promise<void> {
-    await Promise.all(this.list().map((s) => s.start()));
   }
 
   /** Ask every console to close so the BMC frees its KVM slot. */

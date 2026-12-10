@@ -481,6 +481,12 @@ export interface SessionHooks {
   onShortcutInput?: (input: { control: boolean; shift: boolean; alt: boolean; meta: boolean; key: string; code?: string }) => void;
   /** The console moved to a new WebContents (the AMI viewer); wire it up again. */
   onConsoleContents?: (wc: Electron.WebContents) => void;
+  /**
+   * Ask the owner to rebuild this tile. Recovery has to look exactly like the
+   * user closing the tile and opening it again, which means a new session, not
+   * a retry on the current one.
+   */
+  onReconnect?: (id: string) => void;
 }
 
 /**
@@ -554,7 +560,6 @@ export class KvmSession {
   private visible = false;
   private crashCount = 0;
   private vncActive = false;
-  private vncUrl?: string;
   private dellPopup: string | null = null;
   private dellWatch?: NodeJS.Timeout;
   private dellWatchSeen = '';
@@ -859,12 +864,8 @@ export class KvmSession {
       this.setState('kvm', this.detail);
       setTimeout(() => {
         if (this.disposed) return;
-        if (this.vncActive && this.vncUrl) {
-          // Only reload the console page: no re-login, no VNC re-config.
-          this.view.webContents.loadURL(this.vncUrl).catch(() => undefined);
-        } else {
-          void this.start();
-        }
+        // The renderer died; a fresh tile is the only reliable recovery.
+        this.rebuild('渲染进程已重启，正在重新连接');
       }, 2000);
     });
 
@@ -958,6 +959,21 @@ export class KvmSession {
       }, 500);
     }
     this.hooks.onUpdate(this);
+  }
+
+  /**
+   * Recovery must match what the user gets by closing the tile and opening it
+   * again, so hand the work to whoever owns the session: it drops this
+   * WebContents and builds a new one.
+   */
+  private rebuild(detail: string): void {
+    if (this.disposed) return;
+    if (this.detail !== detail) {
+      this.detail = detail;
+      this.hooks.onUpdate(this);
+    }
+    if (this.hooks.onReconnect) this.hooks.onReconnect(this.id);
+    else void this.start();
   }
 
   async start(): Promise<void> {
@@ -1445,9 +1461,8 @@ export class KvmSession {
     const wc = this.view.webContents;
     const cookies = await wc.session.cookies.get({ url: base });
     const cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-    const url = this.vnc.viewerUrlForWebSocket(wsUrl, cookie, key2);
+    const url = this.withBackdrop(this.vnc.viewerUrlForWebSocket(wsUrl, cookie, key2));
     this.vncActive = true;
-    this.vncUrl = this.withBackdrop(url);
     this.hiddenBounds = { x: 0, y: 0, width: 1024, height: 768 };
     this.view.setBounds(this.hiddenBounds);
     this.view.setVisible(false);
@@ -1717,9 +1732,8 @@ export class KvmSession {
       const cookies = await wc.session.cookies.get({ url: base });
       const cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
       const wsUrl = this.dellConsoleWsUrl(qs);
-      const url = this.vnc.viewerUrlForWebSocket(wsUrl, cookie, key2);
+      const url = this.withBackdrop(this.vnc.viewerUrlForWebSocket(wsUrl, cookie, key2));
       this.vncActive = true;
-      this.vncUrl = this.withBackdrop(url);
       this.hiddenBounds = { x: 0, y: 0, width: 1024, height: 768 };
       this.view.setBounds(this.hiddenBounds);
       this.view.setVisible(false);
@@ -1747,9 +1761,8 @@ export class KvmSession {
 
   private async connectVnc(port: number, password: string): Promise<boolean> {
     if (!this.vnc) return false;
-    const url = this.vnc.viewerUrl(this.device.host, port, password);
+    const url = this.withBackdrop(this.vnc.viewerUrl(this.device.host, port, password));
     this.vncActive = true;
-    this.vncUrl = this.withBackdrop(url);
     this.hiddenBounds = { x: 0, y: 0, width: 1024, height: 768 };
     this.view.setBounds(this.hiddenBounds);
     this.view.setVisible(false);
@@ -2328,7 +2341,7 @@ export class KvmSession {
           this.consoleRetries += 1;
           this.detail = `控制台已断开，正在重连（${this.consoleRetries}/3）`;
           this.hooks.onUpdate(this);
-          void this.start();
+          this.rebuild(this.detail);
         } else {
           this.setState('manual', '控制台已断开，且多次重连失败：请确认没有其它会话占用后点击重连');
         }
@@ -2339,13 +2352,11 @@ export class KvmSession {
     if (!health) return;
     if (health.timeout) {
       await this.run(dismissDialogScript(), 3000);
-      this.detail = '会话超时，正在重新连接';
-      void this.start();
+      this.rebuild('会话超时，正在重新连接');
       return;
     }
     if (health.hasPassword) {
-      this.detail = '登录态丢失，正在重新登录';
-      void this.start();
+      this.rebuild('登录态丢失，正在重新登录');
     }
   }
 

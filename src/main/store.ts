@@ -58,6 +58,34 @@ interface StoreFile {
 
 const MAX_HISTORY = 80;
 
+/** Serials are the machine's real identity; compare them case/space-insensitively. */
+export function normalizeSerial(value: string | undefined): string {
+  return (value || '').trim().toUpperCase();
+}
+
+function addressKey(device: { host: string; port?: number }): string {
+  return `${(device.host || '').trim().toLowerCase()}:${device.port ?? 443}`;
+}
+
+function modelKey(model: string | undefined): string {
+  return (model || '').trim().toLowerCase();
+}
+
+/**
+ * Records are keyed by serial number. Only a machine that cannot report one
+ * falls back to model + address, because several machines can share an address
+ * over time and one machine can move between addresses.
+ */
+export function identityKey(device: {
+  serial?: string;
+  model?: string;
+  host: string;
+  port?: number;
+}): string {
+  const sn = normalizeSerial(device.serial);
+  return sn ? `sn:${sn}` : `addr:${modelKey(device.model)}@${addressKey(device)}`;
+}
+
 export class Store {
   private file: string;
   private data: StoreFile = { version: 2, devices: [] };
@@ -67,7 +95,8 @@ export class Store {
 
   constructor(inMemory = false) {
     this.inMemory = inMemory;
-    this.file = path.join(app.getPath('userData'), 'connections.json');
+    // An in-memory store backs the headless tests, where Electron is absent.
+    this.file = inMemory ? '' : path.join(app.getPath('userData'), 'connections.json');
     if (inMemory) return;
     this.load();
     this.migrate();
@@ -208,18 +237,41 @@ export class Store {
   }
 
   findBySerial(serial: string | undefined): Device | undefined {
-    const key = (serial || '').trim().toUpperCase();
+    const key = normalizeSerial(serial);
     if (!key) return undefined;
-    return this.list().find((d) => (d.serial || '').trim().toUpperCase() === key);
+    return this.list().find((d) => normalizeSerial(d.serial) === key);
+  }
+
+  /**
+   * The record that describes this machine: serial first, otherwise model +
+   * address. A record at the same address that never learned its serial is
+   * reused, so re-discovering a machine does not fork its history.
+   */
+  findIdentity(input: {
+    serial?: string;
+    model?: string;
+    host: string;
+    port?: number;
+  }): Device | undefined {
+    const key = normalizeSerial(input.serial);
+    if (key) {
+      const bySerial = this.list().find((d) => normalizeSerial(d.serial) === key);
+      if (bySerial) return bySerial;
+      const address = addressKey(input);
+      return this.list().find((d) => !normalizeSerial(d.serial) && addressKey(d) === address);
+    }
+    const address = addressKey(input);
+    const model = modelKey(input.model);
+    return this.list().find((d) => addressKey(d) === address && modelKey(d.model) === model);
   }
 
   dedupeSerial(id: string): void {
     const keep = this.get(id);
-    const key = (keep?.serial || '').trim().toUpperCase();
+    const key = normalizeSerial(keep?.serial);
     if (!key) return;
     const before = this.data.devices.length;
     this.data.devices = this.data.devices.filter(
-      (d) => d.id === id || (d.serial || '').trim().toUpperCase() !== key,
+      (d) => d.id === id || normalizeSerial(d.serial) !== key,
     );
     if (this.data.devices.length !== before) this.persist();
   }
@@ -237,10 +289,9 @@ export class Store {
 
   upsert(input: DeviceInput, persist = true): Device {
     let existing = input.id ? this.get(input.id) : undefined;
-    if (!existing && input.serial) {
-      const bySerial = this.findBySerial(input.serial);
-      if (bySerial && !bySerial.ephemeral) existing = bySerial;
-    }
+    // No explicit id: the machine itself decides which record to reuse, so an
+    // address that changed hands (or a host that moved address) does not fork.
+    if (!existing) existing = this.findIdentity(input);
     let secret = existing?.secret ?? '';
     let enc = existing?.enc ?? this.encryption;
     if (typeof input.password === 'string' && input.password.length > 0) {
@@ -325,17 +376,49 @@ export class Store {
   ): void {
     const d = this.get(id);
     if (!d) return;
-    // Addresses get reused: the machine now answering on this IP may be a
-    // different one, and its tab must not keep the previous model's name.
     const nextSerial = (patch.serial || '').trim();
     const nextModel = (patch.model || '').trim();
-    const serialChanged =
-      !!nextSerial && !!d.serial && nextSerial.toUpperCase() !== d.serial.trim().toUpperCase();
-    const modelChanged = !!nextModel && !!d.model && nextModel !== d.model;
-    if (serialChanged || modelChanged) {
+    const currentSerial = normalizeSerial(d.serial);
+    const discoveredSerial = normalizeSerial(nextSerial);
+    const serialChanged = !!discoveredSerial && discoveredSerial !== currentSerial;
+
+    if (serialChanged) {
+      const owner = this.list().find(
+        (x) => x.id !== d.id && normalizeSerial(x.serial) === discoveredSerial,
+      );
+      if (owner) {
+        // Another record already describes this machine (it moved to this
+        // address, or was scanned in earlier): fold it into the open record so
+        // one serial never ends up with two history rows.
+        d.serial = nextSerial;
+        d.model = d.model || owner.model;
+        d.name = d.name || owner.name;
+        d.note = d.note || owner.note;
+        d.kvmUrl = d.kvmUrl || owner.kvmUrl;
+        d.pinned = d.pinned || owner.pinned;
+        if (!d.secret && owner.secret) {
+          d.secret = owner.secret;
+          d.enc = owner.enc;
+        }
+        if (owner.open) d.open = true;
+        this.data.devices = this.data.devices.filter((x) => x.id !== owner.id);
+        this.ephemeralDevices = this.ephemeralDevices.filter((x) => x.id !== owner.id);
+      } else if (currentSerial) {
+        // This address now answers for a different machine: keep the previous
+        // machine's history under its own serial instead of relabelling it.
+        const previous: Device = {
+          ...d,
+          id: crypto.randomUUID(),
+          open: false,
+          ephemeral: undefined,
+          pinned: undefined,
+        };
+        previous.name = d.model || d.name;
+        this.data.devices.push(previous);
+      }
       const autoName =
         !d.name || d.name === d.model || this.nameFromOtherVendor(d.name, patch.vendor || d.vendor);
-      if (nextSerial) d.serial = nextSerial;
+      d.serial = nextSerial;
       if (nextModel) d.model = nextModel;
       if (patch.vendor) d.vendor = patch.vendor;
       if (autoName && d.model) d.name = d.model;
@@ -343,13 +426,12 @@ export class Store {
       d.license = undefined;
       d.vnc = undefined;
       d.mode = undefined;
+    } else if (nextModel && nextModel !== d.model) {
+      d.model = nextModel;
+      if (!d.name) d.name = nextModel;
+      if (patch.vendor) d.vendor = patch.vendor;
     } else {
-      if (patch.serial !== undefined) d.serial = patch.serial;
-      if (patch.model !== undefined && patch.model) {
-        d.model = patch.model;
-        // Unnamed devices are titled by model, matching freshly scanned ones.
-        if (!d.name) d.name = patch.model;
-      }
+      if (patch.serial !== undefined && !d.serial) d.serial = patch.serial;
       if (patch.vendor) d.vendor = patch.vendor;
     }
     if (patch.vnc !== undefined) d.vnc = patch.vnc;

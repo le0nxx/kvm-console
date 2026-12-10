@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>KVM Console 2.3.21 使用说明</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>KVM Console 2.3.22 使用说明</title>
 <style>body{max-width:900px;margin:32px auto;padding:0 20px;font:14px/1.75 "Noto Sans","Noto Sans SC",sans-serif;color:#232627;background:#fcfcfc}h1{font-size:24px}h2{margin-top:28px;border-bottom:1px solid #e3e6e8;padding-bottom:6px}code{background:#eef1f3;padding:1px 5px;border-radius:4px}pre{background:#0f1720;color:#d7e2ee;padding:12px 14px;border-radius:8px;overflow:auto}li{margin:4px 0}</style>
 </head><body>
-<h1>KVM Console 2.3.21 使用说明</h1>
+<h1>KVM Console 2.3.22 使用说明</h1>
 <p>多路网页 KVM 控制台，支持华为/超聚变 iBMC、戴尔 iDRAC、浪潮 ISBMC 及通用 BMC。</p>
 <h2>1. 安装与启动</h2>
 <h3>Linux（Arch）</h3>
-<pre><code class="language-bash">sudo pacman -U kvm-console-2.3.21-1-x86_64.pkg.tar.zst
+<pre><code class="language-bash">sudo pacman -U kvm-console-2.3.22-1-x86_64.pkg.tar.zst
 kvm-console
 </code></pre>
 <p>依赖系统 Electron 与 <code>ws</code>，安装包本身很小。</p>
@@ -141,6 +141,19 @@ kvm-console
 <li>顶栏右侧小圆环显示进度，完成显示 ✓，失败显示 !。</li>
 </ul>
 <h2>15. 常见问题</h2>
+<h3>同一个 IP 的记录对不上机器 / 显示成别的机型</h3>
+<ul>
+<li>记录以<strong>序列号</strong>为准：先连上哪台就记哪台，IP 变了也只更新那条记录；</li>
+<li>一个 IP 先后插过不同机器时，两条记录会同时存在，靠 SN 区分（历史/扫描/标签都会显示 SN）；</li>
+<li>机器报不出 SN 时退回「型号 + IP」匹配；</li>
+<li>如果记录里的 SN 是旧的（以前插过别的机器），下次连上会自动归位，并把旧机器保留成独立的一条历史。</li>
+</ul>
+<h3>重连和手动连有什么区别</h3>
+<ul>
+<li>没有区别：重连会销毁当前会话、重新建一个，登录、取控制台会话、桥接画面全部重走；</li>
+<li>控制台掉线（BMC 重启、会话被占用）时的自动恢复也是同一条路径；</li>
+<li>戴尔控制台「连上了但全黑」通常是上一个控制台会话没被 BMC 释放，关闭窗格或点一次重连即可恢复。</li>
+</ul>
 <h3>戴尔提示 Pop-ups were blocked / 控制台一直空白</h3>
 <ul>
 <li>iDRAC9 6.x 的经典界面点「Start the Virtual Console」时会 <code>window.open</code> 一个弹窗，被拦截就报这句话；</li>
@@ -181,6 +194,6 @@ kvm-console
 <li>关闭最后一个标签后焦点会回到主界面。</li>
 </ul>
 <hr />
-<p>版本：2.3.21<br />
+<p>版本：2.3.22<br />
 发布日期：2026-12-10</p>
 </body></html>

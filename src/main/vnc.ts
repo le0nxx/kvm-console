@@ -19,6 +19,17 @@ function traceWire(dir: 'c2s' | 's2c', data: Buffer): void {
   }
 }
 
+/**
+ * iDRAC's vconsole mixes RFB with its own 0xF7 control frames. These are the
+ * ones a plain RFB client never sends but the firmware relies on.
+ */
+const DELL_CONTROL = {
+  /** keeps the console alive; the vendor viewer sends it every 20 s */
+  heartbeat: Buffer.from([0xf7, 0x00, 0xf6]),
+  /** releases the console session so the next one gets video */
+  windowClose: Buffer.from([0xf7, 0x00, 0xf9]),
+};
+
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -109,23 +120,36 @@ export class VncBridge {
           rejectUnauthorized: false,
           perMessageDeflate: false,
         });
-        upstream.on('open', () => {
-          // ws keeps the raw socket private; disable Nagle once it is up.
-          const raw = (upstream as unknown as { _socket?: net.Socket })._socket;
-          raw?.setNoDelay(true);
-        });
         const key2Frame = Buffer.alloc(2 + target.key2.length + 8);
         key2Frame[0] = 0xf7;
         key2Frame[1] = 0xb3;
         key2Frame.write(target.key2, 2, 'ascii');
+        let heartbeat: NodeJS.Timeout | undefined;
+        const stopHeartbeat = () => {
+          if (heartbeat) clearInterval(heartbeat);
+          heartbeat = undefined;
+        };
+        const send = (frame: Buffer) => {
+          if (upstream.readyState !== WebSocket.OPEN) return;
+          try {
+            upstream.send(frame);
+          } catch {
+            /* ignore */
+          }
+        };
         upstream.on('open', () => {
-          /* wait for the key2 request */
+          // ws keeps the raw socket private; disable Nagle once it is up.
+          const raw = (upstream as unknown as { _socket?: net.Socket })._socket;
+          raw?.setNoDelay(true);
+          // The firmware expects a heartbeat; the vendor viewer sends one every
+          // 20 s. Without it the console can be reaped mid-session.
+          heartbeat = setInterval(() => send(DELL_CONTROL.heartbeat), 20_000);
         });
         upstream.on('message', (data) => {
           const buf = Buffer.from(data as Buffer);
           if (buf[0] !== 0xf7) traceWire('s2c', buf);
           if (buf[0] === 0xf7) {
-            if (buf[1] === 0xb3) upstream.send(key2Frame);
+            if (buf[1] === 0xb3) send(key2Frame);
             return; // Dell control frames are not RFB
           }
           try {
@@ -137,17 +161,33 @@ export class VncBridge {
         ws.on('message', (data) => {
           const buf = Buffer.from(data as Buffer);
           traceWire('c2s', buf);
-          if (upstream.readyState === WebSocket.OPEN) upstream.send(buf);
+          send(buf);
         });
-        ws.on('close', () => upstream.close());
+        ws.on('close', () => {
+          stopHeartbeat();
+          // Tell the BMC the window closed, or it keeps the console bound to
+          // this connection and every later session connects without video.
+          send(DELL_CONTROL.windowClose);
+          setTimeout(() => {
+            try {
+              upstream.close();
+            } catch {
+              /* ignore */
+            }
+          }, 400);
+        });
         upstream.on('close', () => {
+          stopHeartbeat();
           try {
             ws.close();
           } catch {
             /* ignore */
           }
         });
-        upstream.on('error', () => ws.close());
+        upstream.on('error', () => {
+          stopHeartbeat();
+          ws.close();
+        });
       } else {
         const tcp = net.connect(target.port, target.host);
         // Nagle adds up to 40 ms to every keystroke in the console.

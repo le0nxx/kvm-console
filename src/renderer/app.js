@@ -568,7 +568,7 @@ function updateTile(node, s) {
   const name = node.querySelector('.name');
   if (name) name.textContent = s.name;
   const host = node.querySelector('.host');
-  if (host) host.textContent = `${s.host} · ${labelOf(s.vendor)}${s.model ? ' · ' + s.model : ''}`;
+  if (host) host.textContent = `${s.host} · ${labelOf(s.vendor)}${s.serial ? ' · SN ' + s.serial : s.model ? ' · ' + s.model : ''}`;
   const st = node.querySelector('.state');
   if (st) {
     const busy = ['loading', 'login', 'kvm'].includes(s.state);
@@ -683,7 +683,7 @@ function renderHistory() {
   const historyBox = el('history-list');
   if (!historyBox) return;
   const signature = list
-    .map((d) => `${d.id}:${d.open ? sessionOf(d.id)?.state || 'loading' : 'idle'}:${relTime(d.lastUsedAt)}:${d.name || ''}:${d.ephemeral ? 'e' : ''}`)
+    .map((d) => `${d.id}:${d.open ? sessionOf(d.id)?.state || 'loading' : 'idle'}:${relTime(d.lastUsedAt)}:${d.name || ''}:${d.model || ''}:${d.serial || ''}:${d.host}:${d.ephemeral ? 'e' : ''}`)
     .join('|');
   if (!changed('history', `${signature}|${state?.app?.version || ''}`)) return;
   historyBox.innerHTML =
@@ -694,8 +694,8 @@ function renderHistory() {
         <div class="history-row" data-id="${esc(d.id)}">
           <span class="dot ${st}"></span>
           <span class="who">
-            <b>${esc(d.name || d.host)} ${d.open ? '<span class="badge-open">已打开</span>' : ''}</b>
-            <span>${esc(d.host)}:${d.port} · ${esc(labelOf(d.vendor))} · ${d.hasPassword ? esc(d.username) : esc(t('无凭据'))}</span>
+            <b>${esc(machineLabel(d))} <span class="sn">${esc(snText(d))}</span> ${d.open ? '<span class="badge-open">已打开</span>' : ''}</b>
+            <span>${esc(identityLine(d))} · ${d.hasPassword ? esc(d.username) : esc(t('无凭据'))}</span>
           </span>
           <span class="when">${esc(relTime(d.lastUsedAt))}${d.ephemeral ? ` · ${esc(t('临时'))}` : ''}</span>
           <button class="btn tiny" data-act="open" data-id="${esc(d.id)}">${d.open ? '聚焦' : '连接'}</button>
@@ -706,7 +706,12 @@ function renderHistory() {
 }
 
 /* ------------------------------------------------------------------- scan */
-function savedDeviceFor(ip, port) {
+function savedDeviceFor(ip, port, serial) {
+  const sn = (serial || '').trim().toUpperCase();
+  if (sn) {
+    const bySerial = devices().find((d) => (d.serial || '').trim().toUpperCase() === sn);
+    if (bySerial) return bySerial;
+  }
   return devices().find((d) => d.host === ip && (d.port || 443) === (port || 443) && d.hasPassword);
 }
 
@@ -752,7 +757,7 @@ function renderScan() {
   el('scan-results').innerHTML =
     s.hosts
       .map((h) => {
-        const saved = savedDeviceFor(h.ip, h.port) || (h.saved ? { model: h.model, serial: h.serial, username: h.savedUsername } : null);
+        const saved = savedDeviceFor(h.ip, h.port, h.serial) || (h.saved ? { model: h.model, serial: h.serial, username: h.savedUsername } : null);
         const mode = !h.redfish
           ? 'unavailable'
           : h.savedCredential || h.saved
@@ -1057,6 +1062,21 @@ api.onPanel?.((payload) => {
   }
 });
 
+/* ------------------------------------------------------------------ identity */
+/** Machines are known by serial number; the address is only how we reach them. */
+function machineLabel(d) {
+  return d?.model || d?.name || d?.host || '';
+}
+
+function snText(d) {
+  const sn = (d?.serial || '').trim();
+  return sn ? `SN：${sn}` : 'SN：---';
+}
+
+function identityLine(d) {
+  return `${d.host}${d.port && d.port !== 443 ? ':' + d.port : ''} · ${labelOf(d.vendor)}`;
+}
+
 /* ---------------------------------------------------------------- overlay */
 function renderConnectRecent() {
   const list = devices()
@@ -1075,7 +1095,7 @@ function renderConnectRecent() {
         (d) => `
         <div class="recent-row" data-id="${esc(d.id)}">
           <span class="dot ${d.open ? 'ready' : 'idle'}"></span>
-          <span class="who"><b>${esc(d.model || d.name || d.host)}</b><span>${esc(d.host)}:${esc(String(d.port))} · ${esc(labelOf(d.vendor))}${d.mode === 'vnc' ? ' · VNC' : ''}</span></span>
+          <span class="who"><b>${esc(machineLabel(d))}</b><span>${esc(snText(d))} · ${esc(identityLine(d))}${d.mode === 'vnc' ? ' · VNC' : ''}</span></span>
           <span class="when">${esc(relTime(d.lastUsedAt))}</span>
         </div>`,
       )
@@ -1100,7 +1120,7 @@ function launcherEntries() {
     all = all.filter((x) => {
       const text =
         x.kind === 'session'
-          ? `${x.s.name} ${x.s.host} ${x.s.model ?? ''} ${labelOf(x.s.vendor)}`
+          ? `${x.s.name} ${x.s.host} ${x.s.model ?? ''} ${x.s.serial ?? ''} ${labelOf(x.s.vendor)}`
           : `${x.d.name ?? ''} ${x.d.model ?? ''} ${x.d.host} ${x.d.serial ?? ''} ${labelOf(x.d.vendor)}`;
       return text.toLowerCase().includes(q);
     });
@@ -1137,7 +1157,7 @@ function renderLauncher() {
           <div class="launcher-item ${i === launcherSel ? 'sel' : ''}" data-kind="session" data-id="${esc(s.id)}">
             <span class="idx">${index + 1}</span>
             <span class="dot ${s.state}"></span>
-            <span class="who"><b>${esc(s.name)}</b><span>${esc(s.host)} · ${esc(labelOf(s.vendor))}${s.model ? ' · ' + esc(s.model) : ''}</span></span>
+            <span class="who"><b>${esc(s.name)}</b><span>${esc(s.host)} · ${esc(labelOf(s.vendor))}${s.serial ? ' · SN ' + esc(s.serial) : s.model ? ' · ' + esc(s.model) : ''}</span></span>
             <span class="st">${esc(STATE_LABEL[s.state] || s.state)}</span>
             <button class="launcher-del" data-id="${esc(s.id)}" title="删除连接">×</button>
           </div>`;
@@ -1147,7 +1167,7 @@ function renderLauncher() {
         <div class="launcher-item history ${i === launcherSel ? 'sel' : ''}" data-kind="device" data-id="${esc(d.id)}">
           <span class="idx">○</span>
           <span class="dot idle"></span>
-          <span class="who"><b>${esc(d.name || d.model || d.host)}</b><span>${esc(d.host)}:${esc(String(d.port))} · ${esc(labelOf(d.vendor))}${d.model ? ' · ' + esc(d.model) : ''}</span></span>
+          <span class="who"><b>${esc(machineLabel(d))}</b><span>${esc(snText(d))} · ${esc(identityLine(d))}</span></span>
           <span class="st">Recent</span>
           <button class="launcher-del" data-id="${esc(d.id)}" title="删除连接">×</button>
         </div>`;

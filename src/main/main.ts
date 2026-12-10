@@ -78,6 +78,22 @@ const FOCUS_VISIBLE = new Set(['login', 'kvm', 'ready', 'manual']);
 let win: BaseWindow;
 let shellView: WebContentsView;
 let store: Store;
+
+/**
+ * Saved records grouped by address. One address can hold several machines over
+ * time, so the scanner picks the record whose serial matches the host.
+ */
+function knownByAddress(): Record<
+  string,
+  Array<{ username: string; password: string; model?: string; serial?: string }>
+> {
+  const map: Record<string, Array<{ username: string; password: string; model?: string; serial?: string }>> = {};
+  for (const d of store.list()) {
+    const entry = { username: d.username, password: store.passwordOf(d.id), model: d.model, serial: d.serial };
+    (map[d.host] ??= []).push(entry);
+  }
+  return map;
+}
 let manager: SessionManager;
 let media: MediaService;
 const localMedia = new Map<string, string>();
@@ -622,7 +638,8 @@ function runShortcut(action: string): void {
     return;
   }
   if (action === 'reconnect.all') {
-    void manager.reconnectAll();
+    manager.restartAll();
+    for (const session of manager.order()) void bootstrapDevice(session.id);
     return;
   }
   if (action === 'reconnect.panel') return send('reconnect');
@@ -795,12 +812,7 @@ async function createWindow(): Promise<void> {
             { onProgress: () => {}, onHost: () => {}, isCancelled: () => false },
             {
             tryCredentials: true,
-            known: Object.fromEntries(
-              store.list().map((d) => [
-                d.host,
-                { username: d.username, password: store.passwordOf(d.id), model: d.model, serial: d.serial },
-              ]),
-            ),
+            known: knownByAddress(),
           },
           );
         } catch {
@@ -844,6 +856,9 @@ async function createWindow(): Promise<void> {
     },
     (id, patch) => {
       store.updateMeta(id, patch);
+      // Re-identification can merge away a duplicate record; drop any session
+      // whose record is gone so the grid matches the store immediately.
+      manager.syncOpen();
       schedulePush();
     },
     vncBridge,
@@ -975,16 +990,9 @@ async function bootstrapDevice(id: string): Promise<void> {
 }
 
 function connectDevice(input: DeviceInput & { ephemeral?: boolean }): string {
-  const existing = input.ephemeral
-    ? undefined
-    : store
-        .list()
-        .find(
-          (d) =>
-            !d.ephemeral &&
-            d.host === input.host.trim() &&
-            d.port === (input.port ?? 443),
-        );
+  // Which record this is depends on the serial number, not the address: hosts
+  // move between addresses and addresses change hands.
+  const existing = input.ephemeral ? undefined : store.findIdentity(input);
   const device = store.upsert({ ...input, id: existing?.id }, !input.ephemeral);
   store.touch(device.id);
   // An explicit connect must pick up changed settings (mode/vendor/password).
@@ -1088,7 +1096,10 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('sessions:reconnect', (_e, id: string) => {
-    void manager.get(id)?.start();
+    // Reconnect must behave exactly like closing the tile and opening it again,
+    // so rebuild the whole session instead of restarting the old one in place.
+    if (!manager.get(id)) manager.connect(id);
+    else manager.restart(id);
     void bootstrapDevice(id);
     return true;
   });
@@ -1219,7 +1230,8 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('sessions:reconnectAll', async () => {
-    await manager.reconnectAll();
+    manager.restartAll();
+    for (const session of manager.order()) void bootstrapDevice(session.id);
     return true;
   });
 
@@ -1323,12 +1335,7 @@ function registerIpc(): void {
           },
           {
             tryCredentials: true,
-            known: Object.fromEntries(
-              store.list().map((d) => [
-                d.host,
-                { username: d.username, password: store.passwordOf(d.id), model: d.model, serial: d.serial },
-              ]),
-            ),
+            known: knownByAddress(),
           },
         );
         scanState.error = undefined;
