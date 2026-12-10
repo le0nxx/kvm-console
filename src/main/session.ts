@@ -556,6 +556,10 @@ export class KvmSession {
   private vncActive = false;
   private vncUrl?: string;
   private dellPopup: string | null = null;
+  private dellWatch?: NodeJS.Timeout;
+  private dellWatchSeen = '';
+  private consoleRetries = 0;
+  private consoleRetryAt = 0;
   private webDownloadHooked = false;
   private downloadHandler?: (
     event: Electron.Event,
@@ -1030,6 +1034,9 @@ export class KvmSession {
           this.detail = 'iDRAC 内嵌控制台不可用';
           this.setState('manual', this.detail);
         }
+        // Classic firmware shells (6.x/7.x) only mint a console session when
+        // the user clicks "Start the Virtual Console"; adopt it when that happens.
+        this.startDellSessionWatch();
         return;
       }
 
@@ -1389,6 +1396,190 @@ export class KvmSession {
     return typeof token === 'string' ? token : '';
   }
 
+  /**
+   * restgui 7.x runs on Zone.js, so fetch() returns a ZoneAwarePromise that
+   * Electron 44's executeJavaScript will not await. Park the response on
+   * window and poll it from here instead.
+   */
+  private async launchDellDirect(wc: Electron.WebContents, token: string): Promise<string> {
+    await wc
+      .executeJavaScript(
+        `(() => {
+           window.__dellLaunch = null;
+           fetch('/sysmgmt/2015/server/vconsole', { headers: { 'XSRF-TOKEN': ${JSON.stringify(token)} }, credentials: 'same-origin' })
+             .then(r => (r.ok ? r.text() : ('HTTP ' + r.status)))
+             .then(t => { window.__dellLaunch = t || ' '; })
+             .catch(() => { window.__dellLaunch = ' '; });
+           return true;
+         })()`,
+        true,
+      )
+      .catch(() => undefined);
+    for (let i = 0; i < 60; i++) {
+      const v = await wc
+        .executeJavaScript('typeof window.__dellLaunch === "string" ? window.__dellLaunch : ""', true)
+        .catch(() => '');
+      if (typeof v === 'string' && v.trim()) return v;
+      await sleep(50);
+    }
+    return '';
+  }
+
+  /** True for the pre-SPA restgui (AngularJS) shells of iDRAC 6.x/7.x/8.x. */
+  private async isClassicRestgui(wc: Electron.WebContents): Promise<boolean> {
+    const flag = await wc
+      .executeJavaScript(
+        `(() => {
+           if (document.querySelector('app-root')) return false;
+           return Boolean(document.querySelector('[ng-app],[ng-controller],script[src*="/js/app.js"]'));
+         })()`,
+        true,
+      )
+      .catch(() => false);
+    return flag === true;
+  }
+
+  /** Load our noVNC page against the vendor console WebSocket and wait for it. */
+  private async openDellBridge(base: string, wsUrl: string, key2: string): Promise<boolean> {
+    if (!this.vnc) return false;
+    const wc = this.view.webContents;
+    const cookies = await wc.session.cookies.get({ url: base });
+    const cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+    const url = this.vnc.viewerUrlForWebSocket(wsUrl, cookie, key2);
+    this.vncActive = true;
+    this.vncUrl = this.withBackdrop(url);
+    this.hiddenBounds = { x: 0, y: 0, width: 1024, height: 768 };
+    this.view.setBounds(this.hiddenBounds);
+    this.view.setVisible(false);
+    this.lastBounds = this.hiddenBounds;
+    await this.load(url);
+    this.setState('kvm', '正在连接 iDRAC 控制台…');
+    if ((await this.waitForVncState(20000)) === 'connected') {
+      this.canvas = undefined;
+      this.consoleRetries = 0;
+      this.setState('ready', 'Web 控制台');
+      this.startHealth();
+      return true;
+    }
+    const reason = await this.run<string>('document.body?.dataset.error || ""', 1000).catch(() => '');
+    this.detail = reason ? `控制台连接失败：${reason}` : '连接 iDRAC 控制台超时';
+    this.setState('manual', this.detail);
+    return false;
+  }
+
+  /** VCSID / key2 / ip / kvmport, as the classic restgui parks them before opening the viewer. */
+  private async readClassicDellSession(
+    wc: Electron.WebContents,
+  ): Promise<{ vcsid: string; key2: string; ip: string; port: string }> {
+    const raw = await wc
+      .executeJavaScript(
+        `(() => {
+           const g = (k) => { try { return sessionStorage.getItem(k) || ''; } catch (e) { return ''; } };
+           return { vcsid: g('VCSID'), key2: g('VCSID2'), ip: g('ip'), port: g('kvmport') };
+         })()`,
+        true,
+      )
+      .catch(() => null);
+    if (!raw || typeof raw !== 'object') return { vcsid: '', key2: '', ip: '', port: '' };
+    const r = raw as Record<string, unknown>;
+    const str = (v: unknown) => (typeof v === 'string' ? v : '');
+    return { vcsid: str(r.vcsid), key2: str(r.key2), ip: str(r.ip), port: str(r.port) };
+  }
+
+  /**
+   * iDRAC 6.x/7.x/8.x classic web UI: "Start the Virtual Console" POSTs
+   * /sysmgmt/2015/server/vconsole, stores VCSID/VCSID2/ip/kvmport in
+   * sessionStorage and only then opens a viewer that reads them back. Click
+   * that entry ourselves and bridge the WebSocket, so the console lands in the
+   * tile instead of a popup the firmware reports as blocked.
+   */
+  private async connectClassicDellConsole(base: string): Promise<boolean> {
+    const wc = this.view.webContents;
+    let session = await this.readClassicDellSession(wc);
+    if (!session.vcsid || !session.key2) {
+      await Promise.all(
+        this.framesInPage().map((frame) => this.frameExec<ClickResult>(frame, launchKvmScript(), 8000)),
+      );
+      for (let i = 0; i < 40; i++) {
+        await sleep(250);
+        session = await this.readClassicDellSession(wc);
+        if (session.vcsid && session.key2) break;
+      }
+    }
+    debugSession({
+      event: 'dell-classic',
+      id: this.id,
+      vcsid: session.vcsid.length,
+      key2: session.key2.length,
+      ip: session.ip,
+      port: session.port,
+    });
+    if (!session.vcsid || !session.key2) return false;
+    const scheme = this.device.scheme === 'http' ? 'ws' : 'wss';
+    const host = session.ip || this.device.host;
+    const port =
+      session.port || (this.device.port && this.device.port !== 443 ? String(this.device.port) : '');
+    const wsUrl = `${scheme}://${host}${port ? ':' + port : ''}/vnc/vconsole?vck=${session.vcsid}`;
+    return this.openDellBridge(base, wsUrl, session.key2);
+  }
+
+  /**
+   * A console the user starts by hand (classic UI with the popup stand-in)
+   * never reaches this session on its own; adopt it from sessionStorage while
+   * the tile is idle.
+   */
+  private startDellSessionWatch(): void {
+    if (this.dellWatch) return;
+    const wc = this.view.webContents;
+    this.dellWatch = setInterval(() => {
+      if (this.disposed || this.vncActive || this.state === 'ready' || wc.isDestroyed()) {
+        if (this.vncActive || this.disposed) this.stopDellSessionWatch();
+        return;
+      }
+      void (async () => {
+        // The user may have clicked "Start the Virtual Console" in either the
+        // console page or the management pane; both park the session in their
+        // own sessionStorage.
+        const panes = [wc];
+        if (this.webView && !this.webView.webContents.isDestroyed()) panes.unshift(this.webView.webContents);
+        let base = '';
+        let session = { vcsid: '', key2: '', ip: '', port: '' };
+        for (const pane of panes) {
+          const url = pane.getURL().split('#')[0];
+          if (!/\/restgui\//i.test(url)) continue;
+          const found = await this.readClassicDellSession(pane);
+          if (found.vcsid && found.key2) {
+            base = url;
+            session = found;
+            break;
+          }
+        }
+        if (!base) return;
+        if (!session.vcsid || !session.key2) return;
+        if (session.vcsid === this.dellWatchSeen) return;
+        this.dellWatchSeen = session.vcsid;
+        // Adopted from the management pane: put the console back on screen
+        // and let the shell drop its "web" toggle state.
+        if (this.webOpen) {
+          this.webOpen = false;
+          if (this.lastBounds) this.setVisible(this.visible, this.lastBounds);
+          this.hooks.onUpdate(this);
+        }
+        const scheme = this.device.scheme === 'http' ? 'ws' : 'wss';
+        const host = session.ip || this.device.host;
+        const port =
+          session.port || (this.device.port && this.device.port !== 443 ? String(this.device.port) : '');
+        const wsUrl = `${scheme}://${host}${port ? ':' + port : ''}/vnc/vconsole?vck=${session.vcsid}`;
+        await this.openDellBridge(base, wsUrl, session.key2).catch(() => undefined);
+      })().catch(() => undefined);
+    }, 1200);
+  }
+
+  private stopDellSessionWatch(): void {
+    if (this.dellWatch) clearInterval(this.dellWatch);
+    this.dellWatch = undefined;
+  }
+
   private async startDellWebConsole(): Promise<boolean> {
     if (!this.vnc) return false;
     this.dellPopup = null;
@@ -1402,10 +1593,11 @@ export class KvmSession {
       const urlToken = /[?&]([a-f0-9]{16,})/i.exec(base)?.[1] || '';
       let token = urlToken;
       // The SPA writes its auth data a moment after the login form disappears.
-      // A slow first read used to send every open down the full-reload path.
-      for (let i = 0; !token && i < 10; i += 1) {
+      // A slow first read used to send every open down the full-reload path, so
+      // give a loaded BMC up to ~3 s before falling back to the classic flow.
+      for (let i = 0; !token && i < 20; i += 1) {
         token = await this.readDellXsrfToken(wc);
-        if (!token) await sleep(100);
+        if (!token) await sleep(150);
       }
       debugSession({ event: 'dell-token', id: this.id, fromUrl: !!urlToken, len: token.length });
       if (!token) return false;
@@ -1419,36 +1611,7 @@ export class KvmSession {
       // Fast path: ask the API directly with the page's XSRF token instead of
       // reloading the whole &vconsole SPA just to make it call this endpoint.
       if (token) {
-        // restgui 7.x uses Zone.js, so fetch() returns a ZoneAwarePromise;
-        // Electron 44's executeJavaScript does not await it. Park the result
-        // on window and poll it from here instead.
-        await wc
-          .executeJavaScript(
-            `(() => {
-               window.__dellLaunch = null;
-               fetch('/sysmgmt/2015/server/vconsole', { headers: { 'XSRF-TOKEN': ${JSON.stringify(token)} }, credentials: 'same-origin' })
-                 .then(r => (r.ok ? r.text() : ''))
-                 .then(t => { window.__dellLaunch = t || ' '; })
-                 .catch(() => { window.__dellLaunch = ' '; });
-               return true;
-             })()`,
-            true,
-          )
-          .catch(() => undefined);
-        let direct = '';
-        for (let i = 0; i < 60; i++) {
-          const v = await wc
-            .executeJavaScript(
-              'typeof window.__dellLaunch === "string" ? window.__dellLaunch : ""',
-              true,
-            )
-            .catch(() => '');
-          if (typeof v === 'string' && v.trim()) {
-            direct = v;
-            break;
-          }
-          await sleep(50);
-        }
+        const direct = await this.launchDellDirect(wc, token);
         debugSession({
           event: 'dell-launch',
           id: this.id,
@@ -1458,33 +1621,56 @@ export class KvmSession {
         if (direct.includes('VCSID=')) {
           const loc = JSON.parse(direct).Location as string;
           const qs = new URL(loc).searchParams;
-          const vcsid = qs.get('VCSID') || '';
-          const key2 = qs.get('VCSID2') || '';
-          if (vcsid && key2) {
-            const cookies = await wc.session.cookies.get({ url: base });
-            const cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-            const wsUrl = this.dellConsoleWsUrl(qs);
-            const url = this.vnc!.viewerUrlForWebSocket(wsUrl, cookie, key2);
-            this.vncActive = true;
-            this.vncUrl = this.withBackdrop(url);
-            this.hiddenBounds = { x: 0, y: 0, width: 1024, height: 768 };
-            this.view.setBounds(this.hiddenBounds);
-            this.view.setVisible(false);
-            this.lastBounds = this.hiddenBounds;
-            await this.load(url);
-            this.setState('kvm', '正在连接 iDRAC 控制台…');
-            if ((await this.waitForVncState(20000)) === 'connected') {
-              this.canvas = undefined;
-              this.setState('ready', 'Web 控制台');
-              this.startHealth();
-              return true;
-            }
-            const reason = await this.run<string>('document.body?.dataset.error || ""', 1000).catch(() => '');
-            this.detail = reason ? `控制台连接失败：${reason}` : '连接 iDRAC 控制台超时';
-            this.setState('manual', this.detail);
-            return false;
+          if (qs.get('VCSID') && qs.get('VCSID2')) {
+            return this.openDellBridge(base, this.dellConsoleWsUrl(qs), qs.get('VCSID2') || '');
           }
         }
+        const trimmed = direct.trim();
+        if (trimmed) {
+          // The launch answered with an error: most often a console left open
+          // by an earlier attempt or by a colleague. Clear it once and retry
+          // instead of reloading the SPA for ten seconds.
+          let message = trimmed.slice(0, 200);
+          try {
+            const parsed = JSON.parse(trimmed) as { error?: { message?: string }; Message?: string };
+            message = parsed.error?.message || parsed.Message || message;
+          } catch {
+            /* plain text */
+          }
+          debugSession({ event: 'dell-launch-error', id: this.id, message });
+          if (!this.limitRetried) {
+            this.limitRetried = true;
+            const cleanup = await clearDellSessions(this.device, this.password);
+            debugSession({ event: 'dell-clear', id: this.id, ...cleanup });
+            if (cleanup.ok) {
+              const again = await this.launchDellDirect(wc, token);
+              if (again.includes('VCSID=')) {
+                const loc = JSON.parse(again).Location as string;
+                const qs = new URL(loc).searchParams;
+                if (qs.get('VCSID') && qs.get('VCSID2')) {
+                  return this.openDellBridge(base, this.dellConsoleWsUrl(qs), qs.get('VCSID2') || '');
+                }
+              }
+            }
+          }
+          this.detail = `虚拟控制台不可用：${message}`;
+          this.setState('manual', this.detail);
+          return false;
+        }
+      }
+
+      // iDRAC 7/8/9 6.x classic UI has no XSRF token in storage; it mints the
+      // session through the page itself and parks it in sessionStorage.
+      if (!token) {
+        if (!(await this.isClassicRestgui(wc))) {
+          debugSession({ event: 'dell-no-token', id: this.id, classic: false });
+          return false;
+        }
+        if (await this.connectClassicDellConsole(base)) return true;
+        this.detail =
+          '虚拟控制台未启动：请确认 Enterprise 许可有效、没有其它会话占用，然后点击「Start the Virtual Console」，控制台会自动出现在这里';
+        this.setState('manual', this.detail);
+        return false;
       }
 
       const hook = `(() => {
@@ -2129,6 +2315,26 @@ export class KvmSession {
       return;
     }
     if (this.state !== 'ready') return;
+    // A bridged console (noVNC) reports its own state; the page-level health
+    // probe does not apply to it. Re-mint the session when the socket drops
+    // (BMC restart, idle timeout, someone else taking the console).
+    if (this.vncActive) {
+      const st = await this.run<string>('document.body?.dataset.state || ""', 2000).catch(() => '');
+      if (st === 'error' || st === 'disconnected') {
+        const now = Date.now();
+        if (now - this.consoleRetryAt > 10 * 60_000) this.consoleRetries = 0;
+        this.consoleRetryAt = now;
+        if (this.consoleRetries < 3) {
+          this.consoleRetries += 1;
+          this.detail = `控制台已断开，正在重连（${this.consoleRetries}/3）`;
+          this.hooks.onUpdate(this);
+          void this.start();
+        } else {
+          this.setState('manual', '控制台已断开，且多次重连失败：请确认没有其它会话占用后点击重连');
+        }
+      }
+      return;
+    }
     const health = await this.run<HealthProbe>(healthScript(), 5000);
     if (!health) return;
     if (health.timeout) {
@@ -2737,7 +2943,10 @@ export class KvmSession {
    * writes privilege globals straight after opening).
    */
   private async patchPopupBridge(): Promise<void> {
-    const wc = this.view.webContents;
+    await this.patchPopupBridgeOn(this.view.webContents);
+  }
+
+  private async patchPopupBridgeOn(wc: Electron.WebContents): Promise<void> {
     if (wc.isDestroyed()) return;
     if (!this.amiUi) {
       const ami = await this.frameExec<boolean>(
@@ -2757,6 +2966,24 @@ export class KvmSession {
           window.open = function (url, name, features) {
             try {
               const abs = new URL(String(url || ''), location.href).href;
+              // iDRAC classic UI opens restgui/vconsole/index.html after parking
+              // the session in sessionStorage. The host bridges that session
+              // itself, so hand back a stand-in: otherwise the firmware reports
+              // "Pop-ups were blocked" even though the console is on screen.
+              if (/[/]restgui[/]vconsole[/]/i.test(abs) && !/[.]js(?:[?#]|$)/i.test(abs)) {
+                return {
+                  closed: false,
+                  focus: function () {},
+                  blur: function () {},
+                  close: function () {},
+                  moveTo: function () {},
+                  resizeTo: function () {},
+                  addEventListener: function () {},
+                  removeEventListener: function () {},
+                  postMessage: function () {},
+                  location: { href: abs }
+                };
+              }
               if ((name === 'H5Viewer' || /[/]viewer[.]html(?:[?#]|$)/i.test(abs) ||
                    /console[/]h5Viewer(?:[?#/]|$)/i.test(abs)) &&
                   window.__kvmHost && window.__kvmHost.embedViewer) {
@@ -3579,6 +3806,11 @@ export class KvmSession {
         /* ignore */
       }
       sessionsByWebContents.set(this.webView.webContents.id, this);
+      // The dashboard in this pane starts the console the same way; without
+      // the patch its popup is denied and the firmware reports a blocker.
+      this.webView.webContents.on('did-finish-load', () => {
+        void this.patchPopupBridgeOn(this.webView!.webContents).catch(() => undefined);
+      });
       if (opts.load !== false) void this.loadWebHome();
     }
     return this.webView;
@@ -3979,6 +4211,7 @@ export class KvmSession {
     this.stopHealth();
     this.stopViewerInputGuard();
     this.stopViewerFitWatch();
+    this.stopDellSessionWatch();
     if (this.fitRetry) clearTimeout(this.fitRetry);
     this.fitRetry = undefined;
     if (this.manualTimer) clearInterval(this.manualTimer);

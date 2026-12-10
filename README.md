@@ -55,6 +55,7 @@ KVM Console 用**连接历史 + 网段扫描**代替设备台账，不强制命�
 | 厂商 | 机型 | BMC 固件 | BIOS | 控制台方式 |
 |---|---|---|---|---|
 | 戴尔 | PowerEdge R660 | iDRAC9 7.2.2.0 | 2.12.2 | 网页 vconsole（WebSocket 桥接 noVNC） |
+| 戴尔 | PowerEdge R6625（16G） | iDRAC9 6.10.80.00（经典 UI） | 1.3.11 | 经典 restgui：自动登录后直接桥接 vconsole（无需点按弹窗） |
 | 浪潮 | NF5280-A7-A0-R0-00 | 2.31.00 | 2.22.1285（Aptio Setup - AMI） | AMI H5Viewer（内嵌 `viewer.html`） |
 | 浪潮 | NF5280-M7-A0-R0-00 | 新版 Web UI（Redfish 1.18） | 2.22.0057（ISBIOSv7） | 新版 SPA h5Viewer（内嵌 `#/console/h5Viewer`） |
 
@@ -63,6 +64,7 @@ KVM Console 用**连接历史 + 网段扫描**代替设备台账，不强制命�
 | 厂商 | 机型 | BMC 固件 | BIOS | 说明 |
 |---|---|---|---|---|
 | 戴尔 | PowerEdge T440 | iDRAC 7.00.00.185 | 2.29.2 | Redfish 已读取，控制台走 iDRAC9 网页 KVM 同一路径 |
+| 戴尔 | PowerEdge R6625（第二台） | iDRAC9 6.10.80.00（经典 UI） | — | 同上，两台同时在线验证 |
 | 戴尔 | PowerEdge R750 / R740 | — | — | 网页 KVM |
 | 浪潮 | NF5280M6 | — | — | AMI 网页 KVM |
 | 超聚变 | 2288H V6 | — | — | HTML5 KVM |
@@ -82,7 +84,7 @@ curl -sk -u <用户>:<密码> https://<BMC>/redfish/v1/Systems/<上一步的 id>
 ### Arch Linux
 
 ```bash
-sudo pacman -U kvm-console-2.3.20-1-x86_64.pkg.tar.zst
+sudo pacman -U kvm-console-2.3.21-1-x86_64.pkg.tar.zst
 kvm-console
 ```
 

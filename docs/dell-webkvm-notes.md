@@ -45,3 +45,16 @@
   服务端仍以 `0xF7 0xB3` 请求 `VCSID2`。
 - 因此内嵌流程只需：从 `sessionStorage` 取 token 调启动接口，再按 `Location`
   里的 `ip` / `kvmport` 连接 WebSocket，不需要加载新的 `/restgui/vconsole` 页面。
+
+## 2026-12-10 iDRAC9 6.10.80（经典 restgui）与 "Pop-ups were blocked"
+
+- 6.x 仍是 AngularJS 经典界面（`restgui/js/main.js`），没有 `app-root`。
+- 点「Start the Virtual Console」的流程：
+  1. `commonservice.launchConsole()` → `GET /sysmgmt/2015/server/vconsole`
+  2. 把 `VCSID` / `VCSID2` / `ip` / `kvmport` 写进 **sessionStorage**
+  3. `window.open('https://<ip>/restgui/vconsole/index.html')`（URL 不带查询串）
+  4. 返回 null 时弹出 `Popup_Blocker_Active`（就是「Pop-ups were blocked」）
+- 查看器（`restgui/vconsole/main-es2015.*.js`）从 sessionStorage 读回这四项，再连
+  `wss://<ip>:<kvmport>/vnc/vconsole?vck=<VCSID>`，服务端同样用 `0xF7 0xB3` 索取 key2。
+- 因此不需要真的开弹窗：拒绝/替换 `window.open` 后，从 sessionStorage 取会话直接用
+  自己的 noVNC 桥接即可。7.x 的 SPA 需要 Zone.js 兼容的取值方式，6.x 则是经典流程。

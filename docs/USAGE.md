@@ -1,4 +1,4 @@
-# KVM Console 2.3.20 使用说明
+# KVM Console 2.3.21 使用说明
 
 多路网页 KVM 控制台，支持华为/超聚变 iBMC、戴尔 iDRAC、浪潮 ISBMC 及通用 BMC。
 
@@ -7,7 +7,7 @@
 ### Linux（Arch）
 
 ```bash
-sudo pacman -U kvm-console-2.3.20-1-x86_64.pkg.tar.zst
+sudo pacman -U kvm-console-2.3.21-1-x86_64.pkg.tar.zst
 kvm-console
 ```
 
@@ -163,6 +163,13 @@ BMC 页面触发的下载：
 - 可升级 iDRAC 固件，或在连接时选择 VNC；
 - 同一台机器不要同时开 VNC 和 Web 控制台。
 
+### 戴尔提示 Pop-ups were blocked / 控制台一直空白
+
+- iDRAC9 6.x 的经典界面点「Start the Virtual Console」时会 `window.open` 一个弹窗，被拦截就报这句话；
+- 应用已经接管这个弹窗调用，并直接从页面会话里取 VCSID 桥接画面，正常不需要你手动放行；
+- 如果画面仍是「虚拟控制台未启动」，先确认 Enterprise 许可有效，并检查是否已有别的会话占用控制台；
+- 控制台中途断开（BMC 重启、网络闪断）会自动重连，最多 3 次；仍失败时点一次「Start the Virtual Console」即可。
+
 ### 华为 iBMC 弹 kvm.jnlp
 
 - 华为 / 超聚变 iBMC 一律直接进入 HTML5 控制台（`/#/kvm_h5`），并确认画面已经出现；
@@ -191,5 +198,5 @@ BMC 页面触发的下载：
 
 ---
 
-版本：2.3.20  
-发布日期：2026-12-08
+版本：2.3.21  
+发布日期：2026-12-10

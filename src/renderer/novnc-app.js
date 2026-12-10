@@ -45,7 +45,16 @@ if (!url) {
       document.body.dataset.state = 'connected';
     });
     rfb.addEventListener('disconnect', (e) => {
-      if (e.detail && e.detail.clean) return;
+      // A "clean" close still means the console is gone (idle timeout, another
+      // client taking over, BMC restart). Report it so the host reconnects
+      // instead of leaving a dead picture that looks connected.
+      if (e.detail && e.detail.clean) {
+        hint.classList.remove('hidden');
+        hint.textContent = '控制台会话已结束';
+        document.title = 'VNC disconnected';
+        document.body.dataset.state = 'disconnected';
+        return;
+      }
       fail('VNC 连接已断开');
     });
     rfb.addEventListener('credentialsrequired', () => {

@@ -48,6 +48,8 @@ test('main-process status messages translate', () => {
     ['下载保存失败：磁盘已满', 'Download could not be saved: 磁盘已满'],
     ['连接中断，正在自动恢复（1/2）', 'Connection lost; recovering automatically (1/2)'],
     ['页面加载失败：ERR_CONNECTION_REFUSED (-102)', 'Page failed to load: ERR_CONNECTION_REFUSED (-102)'],
+    ['正在打开 HTML5 控制台', 'Opening the HTML5 console'],
+    ['控制台已断开，正在重连（2/3）', 'Console disconnected; reconnecting (2/3)'],
   ]) {
     assert.equal(translate(source), expected, source);
   }
