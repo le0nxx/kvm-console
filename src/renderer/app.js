@@ -173,7 +173,7 @@ function fillConnectForm(v) {
 async function openConnectFor(host, mode = 'auto') {
   const preset = (state.vendors || []).find((v) => v.id === (host.vendor || 'generic'))?.defaults?.[0];
   // A machine keeps its saved login even after its address changed.
-  const saved = savedDeviceFor(host.ip, host.port, host.serial);
+  const saved = savedDeviceFor(host.ip, host.port, host.serial, host.model);
   const savedPass = saved ? await api.passwordFor(host.ip, host.port || 443, host.serial || saved.serial) : '';
   connectPrefill = {
     host: host.ip,
@@ -709,13 +709,37 @@ function renderHistory() {
 }
 
 /* ------------------------------------------------------------------- scan */
-function savedDeviceFor(ip, port, serial) {
+/** True when a saved record and a discovered host cannot be the same machine. */
+function identityConflict(record, host) {
+  const rs = (record.serial || '').trim().toUpperCase();
+  const hs = (host.serial || '').trim().toUpperCase();
+  if (rs && hs && rs !== hs) return true;
+  const rm = (record.model || '').trim().toLowerCase();
+  const hm = (host.model || '').trim().toLowerCase();
+  if (rm && hm && rm !== hm) return true;
+  return false;
+}
+
+/**
+ * Saved record for a discovered host: the serial decides. An address that
+ * changed hands keeps the previous machine's record, so it is only used when
+ * nothing says it is a different machine.
+ */
+function savedDeviceFor(ip, port, serial, model) {
+  const list = devices();
+  const host = { serial, model };
   const sn = (serial || '').trim().toUpperCase();
   if (sn) {
-    const bySerial = devices().find((d) => (d.serial || '').trim().toUpperCase() === sn);
+    const bySerial = list.find((d) => (d.serial || '').trim().toUpperCase() === sn);
     if (bySerial) return bySerial;
   }
-  return devices().find((d) => d.host === ip && (d.port || 443) === (port || 443) && d.hasPassword);
+  return list.find(
+    (d) =>
+      d.host === ip &&
+      (d.port || 443) === (port || 443) &&
+      d.hasPassword &&
+      !identityConflict(d, host),
+  );
 }
 
 function renderScan() {
@@ -760,7 +784,7 @@ function renderScan() {
   el('scan-results').innerHTML =
     s.hosts
       .map((h) => {
-        const saved = savedDeviceFor(h.ip, h.port, h.serial) || (h.saved ? { model: h.model, serial: h.serial, username: h.savedUsername } : null);
+        const saved = savedDeviceFor(h.ip, h.port, h.serial, h.model) || (h.saved ? { model: h.model, serial: h.serial, username: h.savedUsername } : null);
         const mode = !h.redfish
           ? 'unavailable'
           : h.savedCredential || h.saved || saved?.hasPassword
@@ -1899,7 +1923,7 @@ function bindSheets() {
     const vnc = btn.dataset.act === 'scan-connect-vnc';
     const host = (scan?.hosts || []).find((h) => h.ip === ip);
     if (!host) return;
-    const saved = savedDeviceFor(host.ip, host.port, host.serial);
+    const saved = savedDeviceFor(host.ip, host.port, host.serial, host.model);
     if (!host.credential) {
       await openConnectFor(host, vnc ? 'vnc' : 'web');
       toast(
@@ -2313,13 +2337,13 @@ async function uploadLicense(deviceId) {
 async function connectSelected() {
   const picked = (scan?.hosts || []).filter((h) => pickedIps.has(h.ip));
   if (!picked.length) return;
-  const hosts = picked.filter((h) => h.credential || savedDeviceFor(h.ip, h.port, h.serial));
-  const missing = picked.filter((h) => !h.credential && !savedDeviceFor(h.ip, h.port, h.serial));
+  const hosts = picked.filter((h) => h.credential || savedDeviceFor(h.ip, h.port, h.serial, h.model));
+  const missing = picked.filter((h) => !h.credential && !savedDeviceFor(h.ip, h.port, h.serial, h.model));
   const btn = el('btn-scan-connect');
   btn.disabled = true;
   let ok = 0;
   for (const h of hosts) {
-    const saved = savedDeviceFor(h.ip, h.port, h.serial);
+    const saved = savedDeviceFor(h.ip, h.port, h.serial, h.model);
     const vendor = h.vendor || saved?.vendor || 'generic';
     const preset = (state.vendors || []).find((v) => v.id === vendor)?.defaults?.[0];
     const res = await api.connect({

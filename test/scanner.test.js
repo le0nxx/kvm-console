@@ -76,3 +76,13 @@ test('matchKnown falls back to the address when the host has no serial', () => {
   assert.equal(matchKnown(known, {}, '192.168.8.11', 443).length, 1);
   assert.equal(matchKnown(known, {}, '192.168.8.12', 443).length, 0);
 });
+
+test('matchKnown ignores an address record that names another model', () => {
+  const known = [
+    { host: '192.168.8.11', port: 443, username: 'root', password: 'old', model: 'PowerEdge R660' },
+  ];
+  // Same address, no serial reported, but the model says it is another machine.
+  assert.deepEqual(matchKnown(known, { model: 'PowerEdge R760xa' }, '192.168.8.11', 443), []);
+  // Same model and address: still a candidate.
+  assert.equal(matchKnown(known, { model: 'PowerEdge R660' }, '192.168.8.11', 443).length, 1);
+});

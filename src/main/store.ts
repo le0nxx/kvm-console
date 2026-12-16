@@ -76,6 +76,24 @@ function modelKey(model: string | undefined): string {
  * falls back to model + address, because several machines can share an address
  * over time and one machine can move between addresses.
  */
+/**
+ * True when two descriptions cannot be the same physical machine: two known
+ * serials that differ, or two known models that differ. Unknown fields never
+ * conflict (a host that cannot report its serial still matches by model).
+ */
+export function conflictingMachine(
+  a: { serial?: string; model?: string },
+  b: { serial?: string; model?: string },
+): boolean {
+  const sa = normalizeSerial(a.serial);
+  const sb = normalizeSerial(b.serial);
+  if (sa && sb && sa !== sb) return true;
+  const ma = modelKey(a.model);
+  const mb = modelKey(b.model);
+  if (ma && mb && ma !== mb) return true;
+  return false;
+}
+
 export function identityKey(device: {
   serial?: string;
   model?: string;
@@ -93,10 +111,10 @@ export class Store {
   private inMemory: boolean;
   encryption: 'safe' | 'plain' = 'plain';
 
-  constructor(inMemory = false) {
+  constructor(inMemory = false, file?: string) {
     this.inMemory = inMemory;
     // An in-memory store backs the headless tests, where Electron is absent.
-    this.file = inMemory ? '' : path.join(app.getPath('userData'), 'connections.json');
+    this.file = inMemory ? '' : file || path.join(app.getPath('userData'), 'connections.json');
     if (inMemory) return;
     this.load();
     this.migrate();
@@ -140,12 +158,16 @@ export class Store {
   }
 
   private load(): void {
+    const dir = path.dirname(this.file);
     for (const candidate of ['connections.json', 'devices.json']) {
       try {
-        const raw = fs.readFileSync(path.join(app.getPath('userData'), candidate), 'utf8');
+        const raw = fs.readFileSync(path.join(dir, candidate), 'utf8');
         const parsed = JSON.parse(raw) as StoreFile;
         if (parsed && Array.isArray(parsed.devices)) {
-          this.data = { version: 2, devices: parsed.devices };
+          // Keep the migration flags: dropping them re-runs every one-time
+          // migration on each launch (which would undo manual choices, e.g.
+          // switching a Dell back to VNC).
+          this.data = { version: 2, devices: parsed.devices, migrations: parsed.migrations };
           break;
         }
       } catch {
@@ -254,15 +276,19 @@ export class Store {
     port?: number;
   }): Device | undefined {
     const key = normalizeSerial(input.serial);
+    const address = addressKey(input);
     if (key) {
       const bySerial = this.list().find((d) => normalizeSerial(d.serial) === key);
       if (bySerial) return bySerial;
-      const address = addressKey(input);
-      return this.list().find((d) => !normalizeSerial(d.serial) && addressKey(d) === address);
+      // A record that never learned its serial can be upgraded in place, but
+      // only when it is not known to describe a different machine.
+      return this.list().find(
+        (d) => !normalizeSerial(d.serial) && addressKey(d) === address && !conflictingMachine(d, input),
+      );
     }
-    const address = addressKey(input);
-    const model = modelKey(input.model);
-    return this.list().find((d) => addressKey(d) === address && modelKey(d.model) === model);
+    // No serial: the address and the model decide, and a record that clearly
+    // belongs to another machine is never reused.
+    return this.list().find((d) => addressKey(d) === address && !conflictingMachine(d, input));
   }
 
   dedupeSerial(id: string): void {
@@ -299,6 +325,9 @@ export class Store {
     // No explicit id: the machine itself decides which record to reuse, so an
     // address that changed hands (or a host that moved address) does not fork.
     if (!existing) existing = this.findIdentity(input);
+    // Settings learned for a *different* machine (VNC profile, web/VNC mode,
+    // KVM URL, model) must not follow an address that changed hands.
+    const inherit = existing && !conflictingMachine(existing, input) ? existing : undefined;
     let secret = existing?.secret ?? '';
     let enc = existing?.enc ?? this.encryption;
     if (typeof input.password === 'string' && input.password.length > 0) {
@@ -310,18 +339,18 @@ export class Store {
       id: existing?.id ?? crypto.randomUUID(),
       name: input.name?.trim() || undefined,
       vendor: input.vendor,
-      model: input.model?.trim() || undefined,
+      model: input.model?.trim() || inherit?.model,
       host: input.host.trim(),
       port: input.port ?? 443,
       scheme: input.scheme ?? 'https',
       username: input.username.trim(),
       secret,
       enc,
-      kvmUrl: input.kvmUrl?.trim() || undefined,
-      note: input.note?.trim() || undefined,
-      serial: input.serial?.trim() || existing?.serial,
-      mode: input.mode ?? existing?.mode,
-      vnc: existing?.vnc,
+      kvmUrl: input.kvmUrl?.trim() || inherit?.kvmUrl,
+      note: input.note?.trim() || inherit?.note,
+      serial: input.serial?.trim() || inherit?.serial,
+      mode: input.mode ?? inherit?.mode,
+      vnc: inherit?.vnc,
       createdAt: existing?.createdAt ?? Date.now(),
       lastUsedAt: existing?.lastUsedAt,
       useCount: existing?.useCount ?? 0,

@@ -242,6 +242,13 @@ export function matchKnown(
     if (!k.host || k.host !== ip || (k.port ?? 443) !== port) continue;
     const ksn = normSn(k.serial);
     if (sn && ksn && ksn !== sn) continue;
+    // Without a serial the model is all we have: another model at this address
+    // is another machine, and its saved login is not ours to try.
+    if (!sn) {
+      const km = (k.model || '').trim().toLowerCase();
+      const hm = (host.model || '').trim().toLowerCase();
+      if (km && hm && km !== hm) continue;
+    }
     add(k);
   }
   return out;
