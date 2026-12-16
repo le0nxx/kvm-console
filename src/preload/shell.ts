@@ -35,7 +35,8 @@ const api = {
   onShortcut: (cb: (name: string) => void) => {
     ipcRenderer.on('shortcut', (_e, name: string) => cb(name));
   },
-  passwordFor: (host: string, port?: number) => ipcRenderer.invoke('device:password', { host, port }),
+  passwordFor: (host: string, port?: number, serial?: string) =>
+    ipcRenderer.invoke('device:password', { host, port, serial }),
   toggleWeb: (id: string) => ipcRenderer.invoke('session:web', id),
   reloadView: (id: string) => ipcRenderer.invoke('session:reloadView', id),
   showWeb: (id: string) => ipcRenderer.invoke('session:showWeb', id),

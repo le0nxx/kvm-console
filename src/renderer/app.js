@@ -170,17 +170,20 @@ function fillConnectForm(v) {
   fillVendorInfo(el('c-vendor').value);
 }
 
-function openConnectFor(host, mode = 'auto') {
+async function openConnectFor(host, mode = 'auto') {
   const preset = (state.vendors || []).find((v) => v.id === (host.vendor || 'generic'))?.defaults?.[0];
+  // A machine keeps its saved login even after its address changed.
+  const saved = savedDeviceFor(host.ip, host.port, host.serial);
+  const savedPass = saved ? await api.passwordFor(host.ip, host.port || 443, host.serial || saved.serial) : '';
   connectPrefill = {
     host: host.ip,
     port: host.port || 443,
     scheme: host.scheme || 'https',
     vendor: host.vendor || 'generic',
-    username: host.credential?.username || preset?.u || '',
-    password: host.credential?.password || preset?.p || '',
-    name: host.model || host.title || '',
-    serial: host.serial || '',
+    username: host.credential?.username || saved?.username || preset?.u || '',
+    password: host.credential?.password || savedPass || preset?.p || '',
+    name: host.model || saved?.model || host.title || '',
+    serial: host.serial || saved?.serial || '',
     mode,
   };
   openSide('connect', connectPrefill);
@@ -760,7 +763,7 @@ function renderScan() {
         const saved = savedDeviceFor(h.ip, h.port, h.serial) || (h.saved ? { model: h.model, serial: h.serial, username: h.savedUsername } : null);
         const mode = !h.redfish
           ? 'unavailable'
-          : h.savedCredential || h.saved
+          : h.savedCredential || h.saved || saved?.hasPassword
             ? 'saved'
             : h.credential
               ? 'default'
@@ -924,7 +927,7 @@ async function uploadLicenseFile(file) {
     toast('先在表单里填好 BMC 地址和用户名，再上传许可', 'err');
     return;
   }
-  const password = el('c-password').value || (await api.passwordFor(host, port));
+  const password = el('c-password').value || (await api.passwordFor(host, port, pendingSerial));
   if (!password) {
     toast('请先填写密码，再上传许可', 'err');
     return;
@@ -1040,7 +1043,7 @@ api.onPanel?.((payload) => {
     updateLicenseBox();
     const host = el('c-host').value.trim();
     if (host && !el('c-password').value) {
-      api.passwordFor(host, Number(el('c-port').value) || 443).then((pw) => {
+      api.passwordFor(host, Number(el('c-port').value) || 443, pendingSerial).then((pw) => {
         if (pw && !el('c-password').value) el('c-password').value = pw;
       });
     }
@@ -1804,7 +1807,7 @@ function bindSheets() {
       serial: d.serial || '',
       mode: d.mode || 'auto',
     });
-    api.passwordFor(d.host, d.port).then((pw) => {
+    api.passwordFor(d.host, d.port, d.serial).then((pw) => {
       if (pw) el('c-password').value = pw;
     });
     setTimeout(() => el('c-password').focus(), 30);
@@ -1896,27 +1899,25 @@ function bindSheets() {
     const vnc = btn.dataset.act === 'scan-connect-vnc';
     const host = (scan?.hosts || []).find((h) => h.ip === ip);
     if (!host) return;
+    const saved = savedDeviceFor(host.ip, host.port, host.serial);
     if (!host.credential) {
-      openConnectFor(host, vnc ? 'vnc' : 'web');
-      toast('该设备默认凭据不可用，请补充用户名/密码', 'err', 6000);
-      return;
-    }
-    const saved = savedDeviceFor(host.ip, host.port);
-    if (saved && !vnc) {
-      await api.openHistory(saved.id);
-      api.setPanel(null);
+      await openConnectFor(host, vnc ? 'vnc' : 'web');
+      toast(
+        saved ? '已保存的凭据无法登录，请确认密码' : '该设备默认凭据不可用，请补充用户名/密码',
+        'err',
+        6000,
+      );
       return;
     }
     const vendor = host.vendor || 'generic';
     const preset = (state.vendors || []).find((v) => v.id === vendor)?.defaults?.[0];
-    const savedPass = saved ? await api.passwordFor(saved.host, saved.port) : '';
     const payload = {
       host: host.ip,
       port: host.port ?? 443,
       scheme: host.scheme ?? 'https',
       vendor,
       username: host.credential?.username ?? saved?.username ?? preset?.u ?? '',
-      password: host.credential?.password ?? savedPass ?? preset?.p ?? '',
+      password: host.credential?.password ?? '',
       name: host.model || saved?.model || '',
       serial: host.serial || saved?.serial || undefined,
       mode: vnc ? 'vnc' : 'web',
@@ -2312,23 +2313,22 @@ async function uploadLicense(deviceId) {
 async function connectSelected() {
   const picked = (scan?.hosts || []).filter((h) => pickedIps.has(h.ip));
   if (!picked.length) return;
-  const hosts = picked.filter((h) => h.credential || savedDeviceFor(h.ip, h.port));
-  const missing = picked.filter((h) => !h.credential && !savedDeviceFor(h.ip, h.port));
+  const hosts = picked.filter((h) => h.credential || savedDeviceFor(h.ip, h.port, h.serial));
+  const missing = picked.filter((h) => !h.credential && !savedDeviceFor(h.ip, h.port, h.serial));
   const btn = el('btn-scan-connect');
   btn.disabled = true;
   let ok = 0;
   for (const h of hosts) {
-    const saved = savedDeviceFor(h.ip, h.port);
+    const saved = savedDeviceFor(h.ip, h.port, h.serial);
     const vendor = h.vendor || saved?.vendor || 'generic';
     const preset = (state.vendors || []).find((v) => v.id === vendor)?.defaults?.[0];
-    const savedPass = saved ? await api.passwordFor(saved.host, saved.port) : '';
     const res = await api.connect({
       host: h.ip,
       port: h.port ?? 443,
       scheme: h.scheme ?? 'https',
       vendor,
       username: h.credential?.username ?? saved?.username ?? preset?.u ?? '',
-      password: h.credential?.password ?? savedPass ?? preset?.p ?? '',
+      password: h.credential?.password ?? '',
       name: h.model || saved?.model || '',
       serial: h.serial || saved?.serial || undefined,
       ephemeral: false,
@@ -2341,7 +2341,7 @@ async function connectSelected() {
   if (!missing.length) api.setPanel(null);
   if (missing.length) {
     const first = missing[0];
-    openConnectFor(first);
+    void openConnectFor(first);
     toast(`还有 ${missing.length} 台默认凭据不可用，请补充密码`, 'err', 7000);
     return;
   }

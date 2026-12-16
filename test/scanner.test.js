@@ -6,6 +6,7 @@ const {
   detectVendor,
   hostCount,
   hostsInCidr,
+  matchKnown,
 } = require('../dist/main/scanner.js');
 
 test('parseArpTable reads ip neigh output', () => {
@@ -49,4 +50,29 @@ test('detectVendor recognises the big four', () => {
   assert.equal(detectVendor('Inspur NF5280M6'), 'inspur');
   assert.equal(detectVendor('IEIT SYSTEMS NF5280-A7-A0-R0-00'), 'inspur');
   assert.equal(detectVendor('unknown vendor'), undefined);
+});
+
+test('matchKnown finds a saved record by serial after the machine moved', () => {
+  const known = [
+    { host: '192.168.8.50', port: 443, username: 'root', password: 'p1', serial: '43NVKB4' },
+    { host: '192.168.8.11', port: 443, username: 'root', password: 'calvin', serial: '1FJSSJ4' },
+  ];
+  const matched = matchKnown(known, { serial: '43NVKB4' }, '192.168.8.11', 443);
+  assert.deepEqual(
+    matched.map((k) => k.serial),
+    ['43NVKB4'],
+  );
+});
+
+test('matchKnown never hands out another machine\'s record', () => {
+  const known = [
+    { host: '192.168.8.11', port: 443, username: 'root', password: 'calvin', serial: '1FJSSJ4' },
+  ];
+  assert.deepEqual(matchKnown(known, { serial: 'ZZZZZZ' }, '192.168.8.11', 443), []);
+});
+
+test('matchKnown falls back to the address when the host has no serial', () => {
+  const known = [{ host: '192.168.8.11', port: 443, username: 'root', password: 'x', serial: '2FJSSJ4' }];
+  assert.equal(matchKnown(known, {}, '192.168.8.11', 443).length, 1);
+  assert.equal(matchKnown(known, {}, '192.168.8.12', 443).length, 0);
 });

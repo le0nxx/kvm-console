@@ -34,6 +34,7 @@ export function cidrFromInterface(address: string, netmask: string): string {
 interface OemIdentity {
   ServiceTag?: string;
   SerialNumber?: string;
+  ProductSerialNumber?: string;
   ProductName?: string;
 }
 
@@ -204,33 +205,46 @@ export interface ScanHooks {
   isCancelled: () => boolean;
 }
 
+/** A saved device record the scanner may match a discovered host against. */
 export interface KnownHost {
+  /** address the record was saved with; only used when the serial is unknown */
+  host?: string;
+  port?: number;
   username: string;
   password: string;
   model?: string;
   serial?: string;
 }
 
-function knownAt(known: Record<string, KnownHost | KnownHost[]> | undefined, ip: string): KnownHost[] {
-  const entry = known?.[ip];
-  if (!entry) return [];
-  return Array.isArray(entry) ? entry : [entry];
-}
+const normSn = (v: string | undefined): string => (v || '').trim().toUpperCase();
 
-/** Which saved record this host is: serial first, then model. */
-function pickKnown(list: KnownHost[], host: { serial?: string; model?: string }): KnownHost | undefined {
-  if (list.length <= 1) return list[0];
-  const sn = (host.serial || '').trim().toUpperCase();
-  if (sn) {
-    const bySerial = list.find((k) => (k.serial || '').trim().toUpperCase() === sn);
-    if (bySerial) return bySerial;
+/**
+ * Saved records that may belong to this host, best match first. Serial wins
+ * over address: machines move between addresses, and an address that changed
+ * hands keeps records for both machines. An address record that knows a
+ * *different* serial is another machine's and is never tried against this one
+ * (attempts can lock an account).
+ */
+export function matchKnown(
+  known: KnownHost[] | undefined,
+  host: { serial?: string; model?: string },
+  ip: string,
+  port = 443,
+): KnownHost[] {
+  const list = known ?? [];
+  const sn = normSn(host.serial);
+  const out: KnownHost[] = [];
+  const add = (k: KnownHost) => {
+    if (!out.includes(k)) out.push(k);
+  };
+  if (sn) for (const k of list) if (normSn(k.serial) === sn) add(k);
+  for (const k of list) {
+    if (!k.host || k.host !== ip || (k.port ?? 443) !== port) continue;
+    const ksn = normSn(k.serial);
+    if (sn && ksn && ksn !== sn) continue;
+    add(k);
   }
-  const model = (host.model || '').trim().toLowerCase();
-  if (model) {
-    const byModel = list.find((k) => (k.model || '').trim().toLowerCase() === model);
-    if (byModel) return byModel;
-  }
-  return undefined;
+  return out;
 }
 
 function candidateCredentials(vendor: VendorId | undefined): Array<{ u: string; p: string }> {
@@ -254,8 +268,8 @@ export async function scanSubnet(
   hooks: ScanHooks,
   options: {
     tryCredentials?: boolean;
-    /** Saved records per address: several machines can share one address. */
-    known?: Record<string, KnownHost | KnownHost[]>;
+    /** Saved records, matched by serial first and address second. */
+    known?: KnownHost[];
   } = {},
 ): Promise<ScanHost[]> {
   const hosts = hostsInCidr(cidr);
@@ -306,17 +320,14 @@ export async function scanSubnet(
         host.vendor = detectVendor(vendorText);
         host.title = identity.Product || identity.Vendor;
         if (identity.SerialNumber) host.serial = String(identity.SerialNumber);
-        const knownList = knownAt(options.known, entry.ip);
-        if (knownList.length === 1) {
-          host.savedUsername = knownList[0].username;
-          if (knownList[0].serial && !host.serial) host.serial = knownList[0].serial;
-          if (knownList[0].model && !host.model) host.model = knownList[0].model;
-        }
         const oemSerial =
           identity.Oem?.Dell?.ServiceTag ??
           identity.Oem?.Huawei?.SerialNumber ??
+          identity.Oem?.Huawei?.ProductSerialNumber ??
           identity.Oem?.xFusion?.SerialNumber;
         if (oemSerial) host.serial = String(oemSerial);
+        const oemProduct = identity.Oem?.Huawei?.ProductName ?? identity.Oem?.xFusion?.ProductName;
+        if (oemProduct) host.model = String(oemProduct);
 
         if (host.vendor === 'dell') {
           try {
@@ -330,57 +341,84 @@ export async function scanSubnet(
           }
         }
 
-        if (options.tryCredentials !== false) {
-          const creds = candidateCredentials(host.vendor);
-          for (const known of knownList.slice().reverse()) {
-            creds.unshift({ u: known.username, p: known.password });
+        /** Adopt the saved record that belongs to this machine, if any. */
+        const adopt = (): KnownHost[] => {
+          const matched = matchKnown(options.known, host, entry.ip, entry.port);
+          if (matched.length) {
+            host.saved = true;
+            host.savedUsername = matched[0].username;
+            if (!host.model && matched[0].model) host.model = matched[0].model;
+            if (!host.serial && matched[0].serial) host.serial = matched[0].serial;
           }
-          for (const cred of creds) {
-            if (hooks.isCancelled()) break;
+          return matched;
+        };
+
+        if (options.tryCredentials !== false) {
+          const matches = adopt();
+          const tried = new Set<string>();
+          const attempt = async (cred: { u: string; p: string }): Promise<boolean> => {
+            const key = `${cred.u}\u0000${cred.p}`;
+            if (tried.has(key) || hooks.isCancelled()) return false;
+            tried.add(key);
             try {
               const systems = await httpGet(`${origin}/redfish/v1/Systems`, {
                 accept: 'application/json',
                 auth: { username: cred.u, password: cred.p },
               });
-              if (systems.status === 200) {
-                host.credential = { username: cred.u, password: cred.p };
-                const isDefault = candidateCredentials(host.vendor).some(
-                  (c) => c.u === cred.u && c.p === cred.p,
-                );
-                host.savedCredential = Boolean(
-                  !isDefault && knownList.some((k) => k.username === cred.u && k.password === cred.p),
-                );
-                host.saved = host.savedCredential;
-                try {
-                  const parsed = JSON.parse(systems.body);
-                  const member = parsed?.Members?.[0]?.['@odata.id'];
-                  if (member) {
-                    const sys = await httpGet(`${origin}${member}`, {
-                      accept: 'application/json',
-                      auth: { username: cred.u, password: cred.p },
-                    });
-                    const detail = JSON.parse(sys.body);
-                    const model = serverModel(detail);
-                    if (model) host.model = model;
-                    const dellTag = detail?.Oem?.Dell?.DellSystem?.ChassisServiceTag;
-                    if (dellTag) host.serial = String(dellTag);
-                    else if (detail?.SerialNumber) host.serial = String(detail.SerialNumber);
-                  }
-                } catch {
-                  /* model detail optional */
+              if (systems.status !== 200) return false;
+              host.credential = { username: cred.u, password: cred.p };
+              const isDefault = candidateCredentials(host.vendor).some(
+                (c) => c.u === cred.u && c.p === cred.p,
+              );
+              host.savedCredential = Boolean(
+                !isDefault &&
+                  matchKnown(options.known, host, entry.ip, entry.port).some(
+                    (k) => k.username === cred.u && k.password === cred.p,
+                  ),
+              );
+              if (host.savedCredential) host.saved = true;
+              try {
+                const parsed = JSON.parse(systems.body);
+                const member = parsed?.Members?.[0]?.['@odata.id'];
+                if (member) {
+                  const sys = await httpGet(`${origin}${member}`, {
+                    accept: 'application/json',
+                    auth: { username: cred.u, password: cred.p },
+                  });
+                  const detail = JSON.parse(sys.body);
+                  const model = serverModel(detail);
+                  if (model) host.model = model;
+                  const dellTag = detail?.Oem?.Dell?.DellSystem?.ChassisServiceTag;
+                  if (dellTag) host.serial = String(dellTag);
+                  else if (detail?.SerialNumber) host.serial = String(detail.SerialNumber);
                 }
-                const matched = pickKnown(knownList, host);
-                if (matched) {
-                  host.savedUsername = matched.username;
-                  if (matched.serial && !host.serial) host.serial = matched.serial;
-                  if (matched.model && !host.model) host.model = matched.model;
-                }
-                break;
+              } catch {
+                /* model detail optional */
               }
+              return true;
             } catch {
-              /* try next credential */
+              return false;
             }
+          };
+
+          const creds = [
+            ...matches.map((k) => ({ u: k.username, p: k.password })),
+            ...candidateCredentials(host.vendor),
+          ];
+          for (const cred of creds.slice(0, 3)) {
+            if (hooks.isCancelled()) break;
+            if (!(await attempt(cred))) continue;
+            // Some BMCs only reveal the serial once authenticated; if that
+            // turns out to be a machine we already know, its saved password is
+            // the one the user set, not the default we just logged in with.
+            if (!host.savedCredential) {
+              const revealed = adopt();
+              const saved = revealed.find((k) => k.username !== cred.u || k.password !== cred.p);
+              if (saved) await attempt({ u: saved.username, p: saved.password });
+            }
+            break;
           }
+          adopt();
         }
       } else {
         const page = await httpGet(`${origin}/`, { accept: 'text/html' });

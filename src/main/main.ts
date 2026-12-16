@@ -80,19 +80,20 @@ let shellView: WebContentsView;
 let store: Store;
 
 /**
- * Saved records grouped by address. One address can hold several machines over
- * time, so the scanner picks the record whose serial matches the host.
+ * Every saved record with its password, for the scanner to match a discovered
+ * host against. Matching is by serial first: a machine that moved to a new
+ * address still finds its own record, and an address that changed hands does
+ * not hand out the previous machine's entries.
  */
-function knownByAddress(): Record<
-  string,
-  Array<{ username: string; password: string; model?: string; serial?: string }>
-> {
-  const map: Record<string, Array<{ username: string; password: string; model?: string; serial?: string }>> = {};
-  for (const d of store.list()) {
-    const entry = { username: d.username, password: store.passwordOf(d.id), model: d.model, serial: d.serial };
-    (map[d.host] ??= []).push(entry);
-  }
-  return map;
+function knownRecords() {
+  return store.list().map((d) => ({
+    host: d.host,
+    port: d.port,
+    username: d.username,
+    password: store.passwordOf(d.id),
+    model: d.model,
+    serial: d.serial,
+  }));
 }
 let manager: SessionManager;
 let media: MediaService;
@@ -811,9 +812,9 @@ async function createWindow(): Promise<void> {
             subnet.cidr,
             { onProgress: () => {}, onHost: () => {}, isCancelled: () => false },
             {
-            tryCredentials: true,
-            known: knownByAddress(),
-          },
+              tryCredentials: true,
+              known: knownRecords(),
+            },
           );
         } catch {
           continue;
@@ -1329,13 +1330,21 @@ function registerIpc(): void {
             },
             onHost: (host) => {
               scanState.hosts = [...scanState.hosts, host];
+              // The scan just told us where this machine is now; let its saved
+              // record follow, so history and quick-connect stop pointing at
+              // the address it used to have. The serial decides, not the IP.
+              const saved = host.serial ? store.findBySerial(host.serial) : undefined;
+              if (saved && (saved.host !== host.ip || (saved.port || 443) !== (host.port ?? 443))) {
+                store.relocate(saved.id, host.ip, host.port ?? 443, host.scheme ?? 'https', false);
+                schedulePush();
+              }
               pushScan();
             },
             isCancelled: () => scanCancelled,
           },
           {
             tryCredentials: true,
-            known: knownByAddress(),
+            known: knownRecords(),
           },
         );
         scanState.error = undefined;
@@ -1415,9 +1424,14 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle('device:password', (_e, args: { host: string; port?: number }) => {
+  ipcMain.handle('device:password', (_e, args: { host: string; port?: number; serial?: string }) => {
     const port = args.port ?? 443;
-    const device = store.list().find((d) => d.host === args.host && d.port === port);
+    const sn = (args.serial || '').trim().toUpperCase();
+    // Machines keep their login when their address changes, so the serial is
+    // the better key; the address is only a fallback for records without one.
+    const device =
+      (sn && store.list().find((d) => (d.serial || '').trim().toUpperCase() === sn)) ||
+      store.list().find((d) => d.host === args.host && d.port === port);
     return device ? store.passwordOf(device.id) : '';
   });
 

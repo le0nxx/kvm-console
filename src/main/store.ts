@@ -276,13 +276,20 @@ export class Store {
     if (this.data.devices.length !== before) this.persist();
   }
 
-  relocate(id: string, host: string, port?: number, scheme?: Device['scheme']): Device | undefined {
+  relocate(
+    id: string,
+    host: string,
+    port?: number,
+    scheme?: Device['scheme'],
+    /** false when the address was merely observed (a scan), not used to connect */
+    touch = true,
+  ): Device | undefined {
     const d = this.get(id);
     if (!d) return undefined;
     d.host = host.trim();
     if (port) d.port = port;
     if (scheme) d.scheme = scheme;
-    d.lastUsedAt = Date.now();
+    if (touch) d.lastUsedAt = Date.now();
     if (!d.ephemeral) this.persist();
     return d;
   }

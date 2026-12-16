@@ -79,3 +79,13 @@ test('a serial that already has a record is folded into the open one', () => {
   assert.equal(store.findBySerial('2FJSSJ4').id, stale.id);
   assert.notEqual(store.findBySerial('2FJSSJ4').id, known.id);
 });
+
+test('a relocated record keeps its saved login', () => {
+  const store = new Store(true);
+  const first = store.upsert(device({ serial: '2FJSSJ4', model: 'PowerEdge R6625', password: 's3cret!' }));
+  const moved = store.upsert(device({ serial: '2FJSSJ4', host: '192.168.8.44', password: '' }));
+
+  assert.equal(moved.id, first.id);
+  assert.equal(store.passwordOf(first.id), 's3cret!');
+  assert.equal(store.get(first.id).host, '192.168.8.44');
+});

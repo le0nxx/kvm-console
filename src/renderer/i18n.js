@@ -170,6 +170,7 @@
     "正在扫描…": "Scanning...",
     "系统钥匙串不可用，凭据将以 base64 明文保存在本机": "System keychain unavailable; credentials will be stored locally in base64.",
     "该设备默认凭据不可用，请补充用户名/密码": "Default credentials failed; enter a username/password.",
+    "已保存的凭据无法登录，请确认密码": "Saved credentials failed; check the password.",
     "先勾选至少一台服务器": "Select at least one server.",
     "先输入或粘贴要发送的文本": "Enter or paste text to send.",
     "地址不能为空": "Address is required.",
