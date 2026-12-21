@@ -100,7 +100,7 @@ curl -sk -u <用户>:<密码> https://<BMC>/redfish/v1/Systems/<上一步的 id>
 ### Arch Linux
 
 ```bash
-sudo pacman -U kvm-console-2.3.25-1-x86_64.pkg.tar.zst
+sudo pacman -U kvm-console-2.3.26-1-x86_64.pkg.tar.zst
 kvm-console
 ```
 

@@ -129,6 +129,7 @@ let pushTimer: NodeJS.Timeout | undefined;
 let scanState: ScanState = { running: false, subnet: '', scanned: 0, total: 0, hosts: [] };
 let scanCancelled = false;
 const wired = new WeakSet<WebContents>();
+const consoleWired = new WeakSet<WebContents>();
 
 function emptyScan(): ScanState {
   return {
@@ -331,6 +332,24 @@ function setPanelState(next: PanelRequest | null): void {
 
 }
 
+/**
+ * Keep the panel above every session view. Creating or re-attaching a console
+ * (a new tab, a rebuilt session, the web pane) appends its view on top, which
+ * would bury an open panel under the console.
+ */
+function raisePanel(): void {
+  if (!panelVisible || !panelState) return;
+  if (!panelView || panelView.webContents.isDestroyed()) return;
+  try {
+    const children = win.contentView.children;
+    // Re-stacking is a native reorder; only do it when the panel fell behind.
+    if (children[children.length - 1] === panelView) return;
+    win.contentView.addChildView(panelView);
+  } catch {
+    /* ignore */
+  }
+}
+
 function schedulePush(): void {
   if (pushTimer) clearTimeout(pushTimer);
   pushTimer = setTimeout(() => {
@@ -473,7 +492,7 @@ function startLayoutGuard(): void {
   }, 4000);
 }
 
-function applyLayout(): void {
+function applyLayoutInner(): void {
   if (!manager || !win) return;
   const sessions = manager.order();
   const area = gridArea();
@@ -529,6 +548,11 @@ function applyLayout(): void {
     session.setGridSelected(false);
     session.setVisible(false);
   }
+}
+
+function applyLayout(): void {
+  applyLayoutInner();
+  raisePanel();
 }
 
 let shortcutBindings: Record<string, string> = defaultBindings();
@@ -687,10 +711,16 @@ function isBrowserShortcut(input: Electron.Input): boolean {
   return false;
 }
 
-/** Keys, focus and click-to-close belong to whichever contents shows the console. */
+/**
+ * Keys, focus and click-to-close belong to whichever contents shows a console
+ * or the management page: a click anywhere outside the panel must dismiss it,
+ * and that includes the web pane and the vendor's separate console window.
+ */
 function wireConsoleContents(wc: WebContents): void {
   if (!wc || wc.isDestroyed()) return;
   wireShortcuts(wc);
+  if (consoleWired.has(wc)) return;
+  consoleWired.add(wc);
   wc.on('focus', () => {
     if (panelVisible) setTimeout(focusPanelIfOpen, 20);
   });
@@ -1143,7 +1173,7 @@ function registerIpc(): void {
       const res = session.toggleWeb();
       if (res.created) {
         win.contentView.addChildView(res.view);
-        wireShortcuts(res.view.webContents);
+        wireConsoleContents(res.view.webContents);
         res.view.webContents.setAudioMuted(true);
       }
     } else if (!show && session.webOpen) {

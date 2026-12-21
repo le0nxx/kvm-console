@@ -816,6 +816,7 @@ export class KvmSession {
       } catch {
         /* ignore */
       }
+      this.hooks.onConsoleContents?.(child.webContents);
       this.setState('ready', 'HTML5 控制台已在新窗口打开');
       this.hooks.onUpdate(this);
       child.on('closed', () => {
@@ -3780,6 +3781,9 @@ export class KvmSession {
         /* ignore */
       }
       sessionsByWebContents.set(this.webView.webContents.id, this);
+      // Clicks on the management page are "outside the panel" too, and its
+      // keys take part in the broadcast; the pane is a console surface.
+      this.hooks.onConsoleContents?.(this.webView.webContents);
       // The dashboard in this pane starts the console the same way; without
       // the patch its popup is denied and the firmware reports a blocker.
       this.webView.webContents.on('did-finish-load', () => {
