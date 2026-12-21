@@ -374,16 +374,48 @@ export function prepareLoginScript(): string {
 }
 
 export function focusFieldScript(which: 'user' | 'pw'): string {
-  return `(() => {
+  return `(async () => {
     ${HELPERS}
     ${LOGIN_RESOLVER}
     const r = __resolveLogin();
     const el = r.${which};
     if (!el) return false;
     try { el.scrollIntoView({ block: 'center' }); } catch (e) {}
-    el.focus();
-    if (el.select) el.select();
-    return document.activeElement === el;
+    // Login forms keep their inputs readonly until the focus handler flips
+    // them (iDRAC) and may pull focus elsewhere right after load, so only
+    // report success once the field is really focused and editable.
+    for (let i = 0; i < 4; i++) {
+      try { el.focus(); } catch (e) {}
+      if (el.readOnly) el.removeAttribute('readonly');
+      if (document.activeElement === el && !el.readOnly) break;
+      await __sleep(60);
+    }
+    if (document.activeElement !== el) return false;
+    try {
+      if (el.select) el.select();
+      else if (el.setSelectionRange) el.setSelectionRange(0, String(el.value || '').length);
+    } catch (e) {}
+    return !el.readOnly;
+  })()`;
+}
+
+/**
+ * Trusted typing can land in the other field or be dropped when the form
+ * steals focus, so compare what the inputs really hold with what we meant to
+ * send before clicking Log In.
+ */
+export function verifyLoginFieldsScript(user: string, pass: string): string {
+  const U = JSON.stringify(user);
+  const P = JSON.stringify(pass);
+  return `(() => {
+    ${HELPERS}
+    ${LOGIN_RESOLVER}
+    const r = __resolveLogin();
+    if (!r.pw) return { user: false, pw: false };
+    return {
+      user: r.user ? String(r.user.value || '') === ${U} : true,
+      pw: String(r.pw.value || '') === ${P}
+    };
   })()`;
 }
 
@@ -453,10 +485,40 @@ export function submitLoginScript(): string {
 
 export function loginErrorTextScript(): string {
   return `(() => {
-    const body = (document.body && document.body.innerText || '').slice(0, 3000);
-    const m = body.match(/(The user name or password is empty|user name or password[^\\n]{0,40}|用户名或密码[^\\n]{0,20}|密码错误|account[^\\n]{0,20}locked)/i);
-    return m ? m[0] : '';
+    const body = (document.body && document.body.innerText || '').slice(0, 4000);
+    const m = body.match(/RAC0218[^\\n]{0,90}|RAC0212[^\\n]{0,90}|maximum number of user sessions[^\\n]{0,60}|user already logged in[^\\n]{0,60}|The user name or password is empty|Login failed[^\\n]{0,60}|user name or password[^\\n]{0,40}|account[^\\n]{0,20}(?:locked|disabled)[^\\n]{0,20}|用户名或密码[^\\n]{0,20}|密码错误|账号[^\\n]{0,10}(?:锁定|停用)/i);
+    return m ? m[0].trim().slice(0, 120) : '';
   })()`;
+}
+
+/** iDRAC/iBMC cap concurrent web sessions; a login can only fail on this. */
+export function isSessionLimitError(text: string): boolean {
+  return /RAC0218|maximum number of user sessions|user already logged in|会话数已满/i.test(text);
+}
+
+/**
+ * Firmware keeps the login request pending while it verifies credentials —
+ * iDRAC can take half a minute — and shows a spinner meanwhile. Giving up on
+ * the fixed timeout there just makes the user click 重连.
+ */
+export function loginBusyScript(): string {
+  return `(() => {
+    const body = (document.body && document.body.innerText || '');
+    if (/verifying credentials|please wait|正在验证|请稍候|正在登录/i.test(body)) return true;
+    return [...document.querySelectorAll('.cui-spinner, .spinner, [class*=spin], [class*=loading]')]
+      .some((e) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 8 && r.height > 8;
+      });
+  })()`;
+}
+
+/** Turn a firmware banner into something a technician can act on. */
+export function describeLoginError(text: string): string {
+  if (isSessionLimitError(text)) return '设备会话数已满';
+  if (/RAC0212|Login failed|user name or password/i.test(text)) return '用户名或密码错误';
+  if (/locked|disabled|锁定|停用/i.test(text)) return '账号已被锁定或停用';
+  return text.trim().slice(0, 80);
 }
 
 /** iBMC/xFusion show a "your account has security risks" notice after login */

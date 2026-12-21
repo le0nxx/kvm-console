@@ -7,6 +7,40 @@ export interface SessionCleanup {
   message: string;
 }
 
+function sessionsClient(device: Device, password: string): RedfishClient {
+  return new RedfishClient(`${device.scheme}://${device.host}:${device.port}`, device.username, password);
+}
+
+/** Redfish paths of the sessions the web UI opened (Redfish Basic auth is not one of them). */
+export async function listDellSessions(device: Device, password: string): Promise<string[]> {
+  try {
+    const collection = await sessionsClient(device, password).getJson<RedfishCollection>(
+      '/redfish/v1/SessionService/Sessions',
+    );
+    return (collection?.Members ?? [])
+      .map((member) => member?.['@odata.id'])
+      .filter((id): id is string => typeof id === 'string');
+  } catch {
+    return [];
+  }
+}
+
+/** Log the web UI sessions we opened out, so they do not eat the iDRAC's limit. */
+export async function closeDellSessions(device: Device, password: string, ids: string[]): Promise<number> {
+  if (!ids.length) return 0;
+  const client = sessionsClient(device, password);
+  let removed = 0;
+  for (const id of ids) {
+    try {
+      const res = await client.raw('DELETE', id);
+      if (res.status >= 200 && res.status < 300) removed++;
+    } catch {
+      /* the session already expired */
+    }
+  }
+  return removed;
+}
+
 /**
  * iDRAC only allows a handful of concurrent web sessions. When they are all
  * taken (often by our own crashed tabs, or a colleague's browser), the login

@@ -12,7 +12,7 @@ import type {
 } from './types';
 import { VENDORS } from './store';
 import { fitScale } from './layout';
-import { clearDellSessions } from './dell-session';
+import { clearDellSessions, closeDellSessions, listDellSessions } from './dell-session';
 import { ensureDellVnc } from './dell-vnc';
 import {
   RedfishClient,
@@ -23,6 +23,7 @@ import {
 import type { VncBridge } from './vnc';
 import {
   consentScript,
+  describeLoginError,
   dismissDialogScript,
   dismissPostLoginScript,
   fallbackFillScript,
@@ -31,17 +32,20 @@ import {
   frameProbeScript,
   healthScript,
   ibmcHtml5Script,
+  isSessionLimitError,
   kvmLimitScript,
   launchConsoleScript,
   launchKvmScript,
-  startConsoleScript,
-  viewerInputGuardScript,
+  loginBusyScript,
   loginErrorTextScript,
   openMediaPanelScript,
   prepareLoginScript,
-  sessionLimitScript,
   probeScript,
+  sessionLimitScript,
+  startConsoleScript,
   submitLoginScript,
+  verifyLoginFieldsScript,
+  viewerInputGuardScript,
 } from './scripts';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -548,6 +552,10 @@ export class KvmSession {
   private loginUser = '';
   private loginPass = '';
   private limitRetried = false;
+  private loginRetried = false;
+  /** iDRAC web sessions: baseline before logging in, then the ones we opened. */
+  private dellSessionsBefore: string[] = [];
+  private dellOwnSessions: string[] = [];
   private jnlpRecovered = false;
   private consoleWin?: BrowserWindow;
   private viewer?: WebContentsView;
@@ -972,6 +980,7 @@ export class KvmSession {
    */
   private rebuild(detail: string): void {
     if (this.disposed) return;
+    debugSession({ event: 'rebuild', id: this.id, reason: detail });
     if (this.detail !== detail) {
       this.detail = detail;
       this.hooks.onUpdate(this);
@@ -986,6 +995,7 @@ export class KvmSession {
     this.running = true;
     this.startedAt = Date.now();
     this.limitRetried = false;
+    this.loginRetried = false;
     this.jnlpRecovered = false;
     this.vncActive = false;
     this.stopHealth();
@@ -1016,6 +1026,7 @@ export class KvmSession {
       await this.load(this.baseUrl());
 
       this.setState('login', '正在自动登录');
+      if (this.device.vendor === 'dell') this.dellSessionsBefore = await this.dellSessionPaths();
       const login = await this.autoLogin();
       debugSession({ event: 'auto-login', id: this.id, result: login });
       if (login === 'manual') {
@@ -1023,6 +1034,7 @@ export class KvmSession {
         this.watchManualLogin();
         return;
       }
+      if (this.device.vendor === 'dell') void this.claimDellSessions();
 
       const loopback = /^(127\.|localhost$)/.test(this.device.host);
       const mode = loopback
@@ -1202,18 +1214,29 @@ export class KvmSession {
       try {
         wc.focus();
         if (prepared.hasUser) {
-          await this.frameExec(frame, focusFieldScript('user'));
-          await sleep(80);
-          wc.insertText(this.loginUser);
-          await sleep(120);
+          const userFocused = await this.frameExec<boolean>(frame, focusFieldScript('user'));
+          // Typing without a focused, editable field puts the text in the
+          // other input (iDRAC's readonly-until-focus form); the JS fill
+          // below handles that instead of sending mangled credentials.
+          if (userFocused) {
+            await sleep(80);
+            wc.insertText(this.loginUser);
+            await sleep(120);
+          }
         }
-        await this.frameExec(frame, focusFieldScript('pw'));
-        await sleep(80);
-        wc.insertText(this.loginPass);
-        await sleep(150);
+        const pwFocused = await this.frameExec<boolean>(frame, focusFieldScript('pw'));
+        if (pwFocused) {
+          await sleep(80);
+          wc.insertText(this.loginPass);
+          await sleep(150);
+        }
 
         let filled = await this.frameExec<FillStateResult>(frame, filledStateScript());
-        if (!filled || !filled.pw || !filled.user) {
+        const exact = await this.frameExec<FillStateResult>(
+          frame,
+          verifyLoginFieldsScript(this.loginUser, this.loginPass),
+        );
+        if (!filled || !filled.pw || !filled.user || !exact || !exact.pw || !exact.user) {
           filled = await this.frameExec<FillStateResult>(frame, fallbackFillScript(this.loginUser, this.loginPass));
           await sleep(150);
         }
@@ -1265,6 +1288,33 @@ export class KvmSession {
       username: this.device.username || fallback?.u || '',
       password: this.password || fallback?.p || '',
     };
+  }
+
+  private async dellSessionPaths(): Promise<string[]> {
+    const creds = this.resolveCredentials('');
+    if (!creds.username || !creds.password) return [];
+    return listDellSessions(this.device, creds.password);
+  }
+
+  /**
+   * iDRAC counts every web login against a small session budget that our own
+   * crashed tabs and reconnects would otherwise exhaust, until the login form
+   * refuses to work at all. Remember which session is ours so it can be
+   * released when the tile closes.
+   */
+  private async claimDellSessions(): Promise<void> {
+    const after = await this.dellSessionPaths();
+    const mine = after.filter((id) => !this.dellSessionsBefore.includes(id));
+    if (mine.length) this.dellOwnSessions = mine;
+  }
+
+  private releaseDellSessions(): void {
+    if (!this.dellOwnSessions.length) return;
+    const ids = this.dellOwnSessions;
+    this.dellOwnSessions = [];
+    const creds = this.resolveCredentials('');
+    if (!creds.username || !creds.password) return;
+    void closeDellSessions(this.device, creds.password, ids).catch(() => undefined);
   }
 
   private async autoLogin(): Promise<'ok' | 'manual'> {
@@ -1341,6 +1391,7 @@ export class KvmSession {
     }
 
     const outcome = await this.loginWithTrustedInput();
+    debugSession({ event: 'login-submit', id: this.id, outcome, user: this.loginUser.length });
     if (outcome === 'not-found') {
       this.detail = '未找到登录表单，请手动登录';
       return 'manual';
@@ -1353,7 +1404,9 @@ export class KvmSession {
     // Login redirects complete quickly; poll fast at first and back off while
     // the SPA finishes booting instead of waiting 700 ms per look.
     let noticeRetried = false;
-    for (let i = 0; i < 40; i++) {
+    let waited = false;
+    let deadline = Date.now() + 17_000;
+    for (let i = 0; ; i++) {
       await sleep(i < 12 ? 250 : 500);
       if (!(await this.hasPasswordAnywhere())) {
         if (probe.forceChange) {
@@ -1372,19 +1425,71 @@ export class KvmSession {
           await this.submitLoginAgain();
         }
       }
-    }
-
-    let errorText = '';
-    for (const frame of this.framesInPage()) {
-      const text = await this.frameExec(frame, loginErrorTextScript(), 1500);
-      if (text) {
-        errorText = String(text);
-        break;
+      // The BMC prints its rejection right on the form; act on it instead of
+      // sitting out the whole poll window and blaming the password.
+      if (i >= 1) {
+        const error = await this.readLoginError();
+        if (error) return this.retryLogin(error);
+      }
+      if (Date.now() > deadline) {
+        // Still spinning: the BMC is verifying and just needs longer.
+        if (waited) break;
+        if (!(await this.run<boolean>(loginBusyScript(), 1500))) break;
+        waited = true;
+        deadline = Date.now() + 30_000;
       }
     }
+
+    const errorText = await this.readLoginError();
     this.detail = errorText
-      ? `登录失败：${errorText}`
+      ? `登录失败：${describeLoginError(errorText)}`
       : '自动登录未成功（凭据错误或需要验证码），请手动登录';
+    return 'manual';
+  }
+
+  private async readLoginError(): Promise<string> {
+    for (const frame of this.framesInPage()) {
+      const text = await this.frameExec(frame, loginErrorTextScript(), 1500);
+      if (text) return String(text);
+    }
+    return '';
+  }
+
+  /**
+   * Recovery for a rejected login. iDRAC caps concurrent web sessions, and a
+   * first attempt can also fail on a form that was still booting (the values
+   * we typed never reached the framework model) — the second attempt the user
+   * would make by reconnecting by hand, done automatically.
+   */
+  private async retryLogin(error: string): Promise<'ok' | 'manual'> {
+    debugSession({ event: 'login-retry', id: this.id, error, loginRetried: this.loginRetried });
+    if (isSessionLimitError(error) && this.device.vendor === 'dell' && !this.limitRetried) {
+      this.limitRetried = true;
+      const pre = this.resolveCredentials('');
+      if (pre.username && pre.password) {
+        this.detail = 'iDRAC 会话数已满，正在清理旧会话';
+        this.hooks.onUpdate(this);
+        const cleanup = await clearDellSessions(this.device, pre.password);
+        if (cleanup.removed > 0) {
+          this.detail = `${cleanup.message}，正在重新登录`;
+          this.hooks.onUpdate(this);
+          await sleep(1000);
+          await this.load(this.baseUrl());
+          return this.autoLogin();
+        }
+        this.detail = `iDRAC 会话数已满，自动清理失败：${cleanup.message}`;
+        return 'manual';
+      }
+    }
+    if (!this.loginRetried) {
+      this.loginRetried = true;
+      this.detail = `登录未成功（${describeLoginError(error)}），正在重试`;
+      this.hooks.onUpdate(this);
+      await sleep(600);
+      await this.load(this.baseUrl());
+      return this.autoLogin();
+    }
+    this.detail = `登录失败：${describeLoginError(error)}`;
     return 'manual';
   }
 
@@ -4187,6 +4292,7 @@ export class KvmSession {
       this.downloadHandler = undefined;
     }
     this.stopHealth();
+    this.releaseDellSessions();
     this.stopViewerInputGuard();
     this.stopViewerFitWatch();
     this.stopDellSessionWatch();
