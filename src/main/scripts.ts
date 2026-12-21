@@ -583,3 +583,113 @@ export function startConsoleScript(): string {
     return { ok: true, label: els[0].t };
   })()`;
 }
+
+
+/**
+ * Watchdog injected into the embedded AMI MegaRAC HTML5 viewer. The firmware
+ * reads keyboard/mouse only from a hidden textbox and blocks the picture with
+ * permission modals (Slave Permission, Permission Requested, Status) until a
+ * human clicks them; this keeps the console usable unattended.
+ */
+export function viewerInputGuardScript(): string {
+  return `(() => {
+  const box = document.getElementById('kvm_textbox');
+  if (box && !window.__kvmTextboxReady) {
+    window.__kvmTextboxReady = true;
+    box.style.setProperty('position', 'fixed');
+    box.style.setProperty('left', '-4000px');
+    box.style.setProperty('top', '0');
+    box.style.setProperty('opacity', '0');
+    box.style.setProperty('display', 'block');
+  }
+  // Keystrokes only reach the firmware through that textbox: take focus
+  // back after the vendor handles a click, and whenever it drifts away.
+  const focusBox = () => {
+    if (!box) return;
+    if (document.activeElement === box) return;
+    const active = document.activeElement;
+    const idle = !active || active === document.body || active.tagName === 'CANVAS';
+    if (!idle && document.activeElement !== document.body) return;
+    try { box.focus(); } catch (e) { /* ignore */ }
+  };
+  if (!window.__kvmFocusHook) {
+    window.__kvmFocusHook = true;
+    for (const type of ['pointerdown', 'pointerup', 'click', 'wheel']) {
+      document.addEventListener(type, () => setTimeout(focusBox, 0), true);
+    }
+    window.addEventListener('focus', () => setTimeout(focusBox, 0));
+  }
+  const shown = (id) => {
+    const el = document.getElementById(id);
+    if (!el) return false;
+    const cs = getComputedStyle(el);
+    return cs.display !== 'none' && cs.visibility !== 'hidden';
+  };
+  // MegaRAC asks the master session (us) to answer every other session's
+  // full-access request with a modal that waits 30 s for a human. Answer
+  // "Partial Permission" (video only): the request can never time out,
+  // because a timeout would hand the console over to the requesting session
+  // and leave this tile unable to type.
+  if (shown('master_dialog')) {
+    const part = document.getElementById('part_permission');
+    if (part) {
+      part.click();
+      window.__kvmMasterAnswers = (window.__kvmMasterAnswers || 0) + 1;
+    }
+  }
+  // While the master decides on our own request the firmware shows a
+  // "Permission Requested" countdown; the outcome arrives as a status, so
+  // hide it instead of covering the picture.
+  if (shown('slave_dialog')) {
+    const slave = document.getElementById('slave_dialog');
+    if (slave) slave.style.display = 'none';
+  }
+  // Informational status modals ("Partial access privilege ...", "Full
+  // access privilege received due to timeout") also wait for an Ok click.
+  // Dismiss them, except the ones that say the session ended (or the reload
+  // guard the firmware shows for a reloaded viewer).
+  let statusKey = '';
+  let reloaded = false;
+  try {
+    statusKey = sessionStorage.getItem('status') || '';
+    reloaded = sessionStorage.getItem('reloaded') === '1';
+  } catch (e) { /* storage can be blocked */ }
+  const FINAL = ['conf_error', 'stop_session', 'slave_permission_none',
+    'master_blocked_request_denied', 'invalid_session', 'connection_failure'];
+  if (shown('status_dialog') && !reloaded && FINAL.indexOf(statusKey) < 0) {
+    const ok = document.getElementById('status_ok');
+    if (ok) ok.click();
+  }
+  // #request_full exists from page load and is only *shown* while we really
+  // are a slave. Clicking it while hidden queues a request from us to
+  // ourselves: the moment we become master, that request pops the "Slave
+  // Permission" dialog with our own IP over the picture. Ask again with a
+  // growing delay: a request is answered within 30 s (or handed over on
+  // timeout), so hammering the master only spams whoever holds it.
+  const full = document.getElementById('request_full');
+  const waiting = Boolean(window._video && window._video.sock && window._video.sock.is_waiting_permission);
+  if (window.master) {
+    window.__kvmFullTries = 0;
+    window.__kvmFullNext = 0;
+  } else if (full && !waiting && shown('request_full')) {
+    const now = Date.now();
+    const tries = window.__kvmFullTries || 0;
+    const due = window.__kvmFullNext || 0;
+    if (tries < 4 && now >= due) {
+      window.__kvmFullTries = tries + 1;
+      window.__kvmFullNext = now + Math.min(60000, 20000 * Math.pow(2, tries));
+      window.__kvmFullAt = now;
+      window.__kvmFullRequests = (window.__kvmFullRequests || 0) + 1;
+      full.click();
+    }
+  }
+  // Absolute mode is what a graphical guest expects; the firmware only sends
+  // the current mode once and a slave session never sees it.
+  if (window.master && !(window.mousemode >= 1 && window.mousemode <= 3)) {
+    const abs = document.getElementById('absolute_mm');
+    if (abs) abs.click();
+  }
+  if (document.hasFocus()) focusBox();
+  return { master: Boolean(window.master) };
+})()`;
+}

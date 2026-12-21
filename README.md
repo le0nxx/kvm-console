@@ -62,6 +62,8 @@ KVM Console 用**连接历史 + 网段扫描**代替设备台账，不强制命�
 
 戴尔虚拟控制台/虚拟介质通常需要 **Enterprise 许可证**。华为/超聚变新固件首次登录可能强制改密，程序会把页面交给你手动处理。
 
+浪潮 / AMI 的 KVM 采用多会话共享：一台 BMC 上如果还有别的控制台会话（上次连接尚未超时、同事的浏览器），新会话默认只拿到只读权限。应用会自动申请完全权限（只读期间窗格标题显示「只读（正在申请控制权）」），并把固件的权限弹窗自动处理掉——「Slave Permission」回「部分权限」保住当前控制权，「Permission Requested」和「Status」提示自动关闭，只有提示会话已结束的才留给你看。
+
 ### 已适配机型与固件版本
 
 第一张表是**拿到真机、控制台画面和键鼠都跑通**的组合；BIOS 版本取自开机自检画面或 Redfish `Systems/<id>.BiosVersion`。
@@ -98,7 +100,7 @@ curl -sk -u <用户>:<密码> https://<BMC>/redfish/v1/Systems/<上一步的 id>
 ### Arch Linux
 
 ```bash
-sudo pacman -U kvm-console-2.3.24-1-x86_64.pkg.tar.zst
+sudo pacman -U kvm-console-2.3.25-1-x86_64.pkg.tar.zst
 kvm-console
 ```
 

@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>KVM Console 2.3.24 使用说明</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>KVM Console 2.3.25 使用说明</title>
 <style>body{max-width:900px;margin:32px auto;padding:0 20px;font:14px/1.75 "Noto Sans","Noto Sans SC",sans-serif;color:#232627;background:#fcfcfc}h1{font-size:24px}h2{margin-top:28px;border-bottom:1px solid #e3e6e8;padding-bottom:6px}code{background:#eef1f3;padding:1px 5px;border-radius:4px}pre{background:#0f1720;color:#d7e2ee;padding:12px 14px;border-radius:8px;overflow:auto}li{margin:4px 0}</style>
 </head><body>
-<h1>KVM Console 2.3.24 使用说明</h1>
+<h1>KVM Console 2.3.25 使用说明</h1>
 <p>多路网页 KVM 控制台，支持华为/超聚变 iBMC、戴尔 iDRAC、浪潮 ISBMC 及通用 BMC。</p>
 <h2>1. 安装与启动</h2>
 <h3>Linux（Arch）</h3>
-<pre><code class="language-bash">sudo pacman -U kvm-console-2.3.24-1-x86_64.pkg.tar.zst
+<pre><code class="language-bash">sudo pacman -U kvm-console-2.3.25-1-x86_64.pkg.tar.zst
 kvm-console
 </code></pre>
 <p>依赖系统 Electron 与 <code>ws</code>，安装包本身很小。</p>
@@ -185,7 +185,9 @@ kvm-console
 </ul>
 <h3>浪潮 / AMI 的键鼠没反应</h3>
 <ul>
-<li>该固件只给「完全权限」的客户端转发键盘和鼠标，应用会自动申请一次；若别人正占用控制台，需对方在弹窗里同意；</li>
+<li>该固件只给「完全权限」的客户端转发键盘和鼠标；一台 BMC 上同时存在别的控制台会话（例如上次连接还没超时、或同事的浏览器）时，新会话先拿到的是只读权限；</li>
+<li>应用会自动申请完全权限（只读期间窗格标题显示「只读（正在申请控制权）」），申请成功后马上可以操作；</li>
+<li>固件的权限弹窗都已自动处理：「Slave Permission」自动回「部分权限」保住当前窗格控制权；「Permission Requested」自动隐藏；「Status」提示自动点掉，只保留提示会话已结束的；</li>
 <li>应用会持续保持一个隐藏输入框的焦点（固件用它采集按键），所以点完画面后键盘依然可用；</li>
 <li>鼠标模式未知时会自动切到绝对模式；若光标仍不跟手，可在固件工具栏的「Mouse」菜单里手动选一次 Absolute Mouse Mode。</li>
 </ul>
@@ -196,6 +198,6 @@ kvm-console
 <li>关闭最后一个标签后焦点会回到主界面。</li>
 </ul>
 <hr />
-<p>版本：2.3.24<br />
+<p>版本：2.3.25<br />
 发布日期：2026-12-10</p>
 </body></html>

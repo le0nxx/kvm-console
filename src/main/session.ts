@@ -35,6 +35,7 @@ import {
   launchConsoleScript,
   launchKvmScript,
   startConsoleScript,
+  viewerInputGuardScript,
   loginErrorTextScript,
   openMediaPanelScript,
   prepareLoginScript,
@@ -565,6 +566,8 @@ export class KvmSession {
   private dellWatchSeen = '';
   private consoleRetries = 0;
   private consoleRetryAt = 0;
+  /** Detail text of the embedded AMI viewer once its picture is up. */
+  private viewerReadyDetail = '';
   private webDownloadHooked = false;
   private downloadHandler?: (
     event: Electron.Event,
@@ -2133,7 +2136,8 @@ export class KvmSession {
       if (probe?.ok) {
         this.canvas = { w: Number(probe.w), h: Number(probe.h) };
         this.viewerReady = true;
-        this.setState('ready', `HTML5 控制台（内嵌） ${probe.w}×${probe.h}`);
+        this.viewerReadyDetail = `HTML5 控制台（内嵌） ${probe.w}×${probe.h}`;
+        this.setState('ready', this.viewerReadyDetail);
         const rect = this.lastRect ?? this.lastBounds;
         if (rect) this.scheduleFit(rect, true);
         return;
@@ -2781,7 +2785,8 @@ export class KvmSession {
     } catch {
       /* ignore */
     }
-    this.setState('ready', 'HTML5 控制台（内嵌）');
+    this.viewerReadyDetail = 'HTML5 控制台（内嵌）';
+    this.setState('ready', this.viewerReadyDetail);
     void this.dismissPostLogin();
     this.startViewerInputGuard();
     this.startViewerFitWatch();
@@ -2817,7 +2822,9 @@ export class KvmSession {
       void this.ensureViewerInputOnce(wc);
     };
     tick();
-    this.viewerInputTimer = setInterval(tick, 4000);
+    // Permission dialogs block the picture the moment they appear; a short
+    // interval keeps the console usable without a human clicking vendor Ok's.
+    this.viewerInputTimer = setInterval(tick, 1500);
   }
 
   /**
@@ -2851,60 +2858,16 @@ export class KvmSession {
   }
 
   private async ensureViewerInputOnce(wc: Electron.WebContents): Promise<void> {
-    await this.runIn<boolean>(
-      wc,
-      `(() => {
-        const box = document.getElementById('kvm_textbox');
-        if (box && !window.__kvmTextboxReady) {
-          window.__kvmTextboxReady = true;
-          box.style.setProperty('position', 'fixed');
-          box.style.setProperty('left', '-4000px');
-          box.style.setProperty('top', '0');
-          box.style.setProperty('opacity', '0');
-          box.style.setProperty('display', 'block');
-        }
-        // Keystrokes only reach the firmware through that textbox: take focus
-        // back after the vendor handles a click, and whenever it drifts away.
-        const focusBox = () => {
-          if (!box) return;
-          if (document.activeElement === box) return;
-          const active = document.activeElement;
-          const idle = !active || active === document.body || active.tagName === 'CANVAS';
-          if (!idle && document.activeElement !== document.body) return;
-          try { box.focus(); } catch (e) { /* ignore */ }
-        };
-        if (!window.__kvmFocusHook) {
-          window.__kvmFocusHook = true;
-          for (const type of ['pointerdown', 'pointerup', 'click', 'wheel']) {
-            document.addEventListener(type, () => setTimeout(focusBox, 0), true);
-          }
-          window.addEventListener('focus', () => setTimeout(focusBox, 0));
-        }
-        // Without full access the firmware shows video but drops every mouse
-        // and key event, so keep asking while a stale session holds it (a
-        // sibling tab left behind, or a colleague's browser).
-        const full = document.getElementById('request_full');
-        if (full && !window.master) {
-          const now = Date.now();
-          if (now - (window.__kvmFullAt || 0) > 15000) {
-            // The request button lives in the toolbar the picture sweep hides,
-            // so its box is zero-sized: trigger it by reference.
-            window.__kvmFullAt = now;
-            window.__kvmFullRequests = (window.__kvmFullRequests || 0) + 1;
-            full.click();
-          }
-        }
-        // Absolute mode is what a graphical guest expects; the firmware only
-        // sends the current mode once and a slave session never sees it.
-        if (window.master && !(window.mousemode >= 1 && window.mousemode <= 3)) {
-          const abs = document.getElementById('absolute_mm');
-          if (abs) abs.click();
-        }
-        if (document.hasFocus()) focusBox();
-        return true;
-      })()`,
-      2500,
-    ).catch(() => undefined);
+    const info = await this.runIn<{ master?: boolean }>(wc, viewerInputGuardScript(), 2500).catch(() => undefined);
+    if (!info || this.state !== 'ready' || !this.viewerActive) return;
+    // Without full access the firmware drops every key and mouse event, so
+    // say why the tile does not react instead of looking broken.
+    const base = this.viewerReadyDetail || 'HTML5 控制台（内嵌）';
+    const detail = info.master ? base : `${base} · 只读（正在申请控制权）`;
+    if (this.detail !== detail) {
+      this.detail = detail;
+      this.hooks.onUpdate(this);
+    }
   }
 
   /** Seed handed to the embedded viewer's preload through a synchronous IPC. */
