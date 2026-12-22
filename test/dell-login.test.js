@@ -9,6 +9,7 @@ const {
   isSessionLimitError,
   loginBusyScript,
   loginErrorTextScript,
+  loginPageStateScript,
   verifyLoginFieldsScript,
 } = require('../dist/main/scripts.js');
 
@@ -16,8 +17,17 @@ const {
  * iDRAC's login form: the inputs stay readonly until a focus handler clears it
  * and the page keeps pulling focus back to the username field.
  */
-function page({ user = '', pass = '', focusable = { user: true, pw: true }, body = '', spinner = false } = {}) {
-  const document = { activeElement: null, body: { innerText: body } };
+function page({
+  user = '',
+  pass = '',
+  focusable = { user: true, pw: true },
+  body = '',
+  spinner = false,
+  title = '',
+  href = 'https://192.168.8.18/restgui/start.html',
+} = {}) {
+  const document = { activeElement: null, body: { innerText: body }, title };
+  const location = { href };
   const make = (type, name, value, canFocus) => {
     const el = {
       type,
@@ -50,6 +60,7 @@ function page({ user = '', pass = '', focusable = { user: true, pw: true }, body
   };
   const env = {
     document,
+    location,
     getComputedStyle: () => ({ visibility: 'visible', display: 'block', opacity: '1' }),
     setTimeout: (fn) => setImmediate(fn),
     setImmediate,
@@ -117,4 +128,20 @@ test('a pending login is recognised as busy only while it really shows a spinner
 
   const hidden = page({ spinner: false });
   assert.equal(await run(hidden, loginBusyScript()), false);
+});
+
+test('a login page without its form is still recognised as a login page', async () => {
+  // iDRAC sets <title> only after Angular boots, so the URL has to carry it.
+  const bare = page({ title: '', href: 'https://192.168.8.18/restgui/start.html' });
+  assert.equal((await run(bare, loginPageStateScript())).looksLogin, true);
+
+  const titled = page({ title: 'idrac-FWHJ0Z3 - iDRAC9 - Login to iDRAC', href: 'https://192.168.8.18/' });
+  assert.equal((await run(titled, loginPageStateScript())).looksLogin, true);
+
+  const dashboard = page({
+    title: 'idrac-FWHJ0Z3 - iDRAC9',
+    href: 'https://192.168.8.18/restgui/index.html?27f00dcef7fe8e7cd2#/',
+    body: 'System Overview Power Thermal',
+  });
+  assert.equal((await run(dashboard, loginPageStateScript())).looksLogin, false);
 });

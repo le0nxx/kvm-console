@@ -11,8 +11,11 @@ function sessionsClient(device: Device, password: string): RedfishClient {
   return new RedfishClient(`${device.scheme}://${device.host}:${device.port}`, device.username, password);
 }
 
-/** Redfish paths of the sessions the web UI opened (Redfish Basic auth is not one of them). */
-export async function listDellSessions(device: Device, password: string): Promise<string[]> {
+/**
+ * Redfish paths of the web UI sessions (Redfish Basic auth is not one of them).
+ * `null` means "could not read the list" — callers must not treat that as empty.
+ */
+export async function listDellSessions(device: Device, password: string): Promise<string[] | null> {
   try {
     const collection = await sessionsClient(device, password).getJson<RedfishCollection>(
       '/redfish/v1/SessionService/Sessions',
@@ -21,7 +24,7 @@ export async function listDellSessions(device: Device, password: string): Promis
       .map((member) => member?.['@odata.id'])
       .filter((id): id is string => typeof id === 'string');
   } catch {
-    return [];
+    return null;
   }
 }
 

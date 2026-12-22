@@ -54,6 +54,27 @@ export function probeScript(): string {
   })()`;
 }
 
+/**
+ * Is the current document a login page — including one whose form has not been
+ * rendered yet? iDRAC builds its login form from Angular, so on a slow BMC the
+ * page can sit there without any input for many seconds; treating "no password
+ * field" as "already logged in" sends us to the console with no session.
+ */
+export function loginPageStateScript(): string {
+  return `(() => {
+    const title = document.title || '';
+    const href = location.href || '';
+    const looksLogin = /login|sign[\\s-]?in|登录|登陆/i.test(title) ||
+      /start[.]html|[/#]login/i.test(href);
+    return { looksLogin, title, url: href };
+  })()`;
+}
+
+/** Has someone typed into the login form (a user filling it in by hand)? */
+export function loginFormTypedScript(): string {
+  return `(() => [...document.querySelectorAll('input[type=password]')].some((e) => String(e.value || '').length > 0))()`;
+}
+
 /** fill + submit the login form. returns { status } */
 export function loginScript(user: string, pass: string): string {
   const U = JSON.stringify(user);

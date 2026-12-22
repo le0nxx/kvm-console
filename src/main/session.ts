@@ -38,6 +38,8 @@ import {
   launchKvmScript,
   loginBusyScript,
   loginErrorTextScript,
+  loginFormTypedScript,
+  loginPageStateScript,
   openMediaPanelScript,
   prepareLoginScript,
   probeScript,
@@ -394,6 +396,12 @@ interface LoginProbe {
   ready?: string;
 }
 
+interface LoginPageState {
+  looksLogin: boolean;
+  title: string;
+  url: string;
+}
+
 interface FrameProbe {
   ok?: boolean;
   kind?: string;
@@ -499,6 +507,18 @@ export interface SessionHooks {
  * load; writing synchronously on every call cost real latency, so they are
  * opt-in via KVM_DEBUG=1.
  */
+/**
+ * Failures that a fresh attempt (exactly what 重连 does) would clear: the BMC
+ * was still booting, the network had just come up, the login page arrived
+ * without its form. Credential problems are deliberately not in this list —
+ * retrying those would just risk locking the account.
+ */
+const TRANSIENT_START_FAILURE =
+  /无法读取登录页|未找到登录表单|自动填充未生效|登录页加载超时|内嵌控制台不可用|控制台连接失败|页面加载超时|打开失败|ERR_/;
+
+/** How often the current (pre-login) attempt already retried on its own. */
+const startFailures = new Map<string, number>();
+
 const DEBUG_TRACE = process.env.KVM_DEBUG === '1';
 const DEBUG_CONSOLE = process.env.KVM_DEBUG_CONSOLE === '1';
 
@@ -553,8 +573,8 @@ export class KvmSession {
   private loginPass = '';
   private limitRetried = false;
   private loginRetried = false;
-  /** iDRAC web sessions: baseline before logging in, then the ones we opened. */
-  private dellSessionsBefore: string[] = [];
+  /** iDRAC web sessions: baseline before logging in (null = unreadable), then ours. */
+  private dellSessionsBefore: string[] | null = null;
   private dellOwnSessions: string[] = [];
   private jnlpRecovered = false;
   private consoleWin?: BrowserWindow;
@@ -898,11 +918,35 @@ export class KvmSession {
     try {
       let timedOut = false;
       return await Promise.race<T | null>([
-        whenPageReady(wc).then(() => (timedOut ? null : execInPage<T>(wc, script))),
+        // A BMC that just booted can keep a page "loading" long after its DOM
+        // is usable, so only wait briefly for the load to settle.
+        Promise.race([whenPageReady(wc), sleep(1200)]).then(() =>
+          timedOut ? null : execInPage<T>(wc, script),
+        ),
         sleep(timeoutMs).then(() => {
           timedOut = true;
           return null;
         }),
+      ]);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Run a script in this view without Electron's wait-for-did-stop-loading:
+   * on a slow BMC that wait is unbounded and stalls the whole connect.
+   */
+  private async viewExec<T = unknown>(
+    script: string,
+    timeoutMs = 4000,
+    wc: Electron.WebContents = this.view.webContents,
+  ): Promise<T | null> {
+    if (wc.isDestroyed()) return null;
+    try {
+      return await Promise.race<T | null>([
+        execInPage<T>(wc, script),
+        sleep(timeoutMs).then(() => null),
       ]);
     } catch {
       return null;
@@ -931,7 +975,10 @@ export class KvmSession {
         if (!isMainFrame || code === -3) return;
         done(new Error(`打开失败：${desc} (${code})`));
       };
-      const timer = setTimeout(() => done(new Error('页面加载超时（25s）')), 25000);
+      // A BMC that just powered on can take well over half a minute to deliver
+      // every subresource. The login form is usually usable long before that
+      // and autoLogin polls for it, so a slow page must not abort the attempt.
+      const timer = setTimeout(() => done(), 30000);
       wc.once('did-finish-load', onLoad);
       wc.on('did-fail-load', onFail);
       // A login page that immediately routes (e.g. `#login`) aborts the first
@@ -946,6 +993,7 @@ export class KvmSession {
 
   private setState(state: SessionState, detail = ''): void {
     if (this.disposed) return;
+    if (state === 'ready') startFailures.delete(this.id);
     this.state = state;
     this.detail = detail;
     debugSession({ event: 'state', id: this.id, state, detail, url: this.safeUrl() });
@@ -978,6 +1026,37 @@ export class KvmSession {
    * again, so hand the work to whoever owns the session: it drops this
    * WebContents and builds a new one.
    */
+  /**
+   * Self-heal a start that failed for a reason a second attempt would not: the
+   * user gets the same result as clicking 重连 by hand, without having to.
+   */
+  private scheduleAutoRetry(reason: string): void {
+    if (this.disposed || !TRANSIENT_START_FAILURE.test(reason)) return;
+    const count = startFailures.get(this.id) ?? 0;
+    if (count >= 3) {
+      debugSession({ event: 'auto-retry-giveup', id: this.id, reason });
+      return;
+    }
+    startFailures.set(this.id, count + 1);
+    const delay = [4000, 8000, 15000][count];
+    this.detail = `${reason}（${Math.round(delay / 1000)} 秒后自动重试 ${count + 1}/3）`;
+    this.hooks.onUpdate(this);
+    debugSession({ event: 'auto-retry', id: this.id, reason, attempt: count + 1, delay });
+    setTimeout(() => {
+      if (this.disposed || this.viewerActive) return;
+      if (!['error', 'manual', 'loading', 'login'].includes(this.state)) return;
+      void this.run<boolean>(loginFormTypedScript(), 1500)
+        .catch(() => false)
+        .then((typed) => {
+          if (this.disposed || this.viewerActive) return;
+          if (!['error', 'manual', 'loading', 'login'].includes(this.state)) return;
+          // Someone is filling the form in by hand: do not wipe their input.
+          if (typed) return;
+          this.rebuild('正在自动重试');
+        });
+    }, delay);
+  }
+
   private rebuild(detail: string): void {
     if (this.disposed) return;
     debugSession({ event: 'rebuild', id: this.id, reason: detail });
@@ -1023,14 +1102,18 @@ export class KvmSession {
     this.canvas = undefined;
     try {
       this.setState('loading', '正在打开管理页面');
+      // Session baselines are a Redfish round-trip; do it while the page loads
+      // instead of adding it in front of the login on a slow BMC.
+      const baseline = this.device.vendor === 'dell' ? this.dellSessionPaths() : Promise.resolve(null);
       await this.load(this.baseUrl());
 
       this.setState('login', '正在自动登录');
-      if (this.device.vendor === 'dell') this.dellSessionsBefore = await this.dellSessionPaths();
+      this.dellSessionsBefore = await baseline;
       const login = await this.autoLogin();
       debugSession({ event: 'auto-login', id: this.id, result: login });
       if (login === 'manual') {
         if (this.state !== 'error') this.setState('manual', this.detail || '请手动登录');
+        this.scheduleAutoRetry(this.detail);
         this.watchManualLogin();
         return;
       }
@@ -1066,6 +1149,7 @@ export class KvmSession {
           this.detail = 'iDRAC 内嵌控制台不可用';
           this.setState('manual', this.detail);
         }
+        this.scheduleAutoRetry(this.detail);
         // Classic firmware shells (6.x/7.x) only mint a console session when
         // the user clicks "Start the Virtual Console"; adopt it when that happens.
         this.startDellSessionWatch();
@@ -1145,7 +1229,9 @@ export class KvmSession {
       if (opened) await this.waitForFrame();
       this.startHealth();
     } catch (err) {
-      this.setState('error', err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      this.setState('error', message);
+      this.scheduleAutoRetry(message);
     } finally {
       this.running = false;
     }
@@ -1290,10 +1376,18 @@ export class KvmSession {
     };
   }
 
-  private async dellSessionPaths(): Promise<string[]> {
+  /**
+   * iDRAC's session list, bounded: a BMC that just booted answers Redfish
+   * slowly and this must never hold up the login itself.
+   */
+  private async dellSessionPaths(): Promise<string[] | null> {
     const creds = this.resolveCredentials('');
-    if (!creds.username || !creds.password) return [];
-    return listDellSessions(this.device, creds.password);
+    if (!creds.username || !creds.password) return null;
+    const paths = await Promise.race([
+      listDellSessions(this.device, creds.password),
+      sleep(6000).then(() => null),
+    ]);
+    return paths ?? null;
   }
 
   /**
@@ -1303,8 +1397,12 @@ export class KvmSession {
    * released when the tile closes.
    */
   private async claimDellSessions(): Promise<void> {
+    const before = this.dellSessionsBefore;
     const after = await this.dellSessionPaths();
-    const mine = after.filter((id) => !this.dellSessionsBefore.includes(id));
+    // Without a baseline we cannot tell which session is ours; closing a
+    // colleague's session would be worse than leaving ours behind.
+    if (!before || !after) return;
+    const mine = after.filter((id) => !before.includes(id));
     if (mine.length) this.dellOwnSessions = mine;
   }
 
@@ -1317,8 +1415,31 @@ export class KvmSession {
     void closeDellSessions(this.device, creds.password, ids).catch(() => undefined);
   }
 
+  /**
+   * Wait for the login form to render. A BMC that just booted serves the page
+   * shell long before its Angular template arrives, so "no password input yet"
+   * is not the same as "already logged in":
+   *  - `form`   the form is there, log in;
+   *  - `left`   the page navigated on (dashboard) — a session already exists;
+   *  - `timeout` it stayed a login page without a form (BMC far too slow).
+   */
+  private async waitForLoginForm(timeoutMs: number): Promise<'form' | 'left' | 'timeout'> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      if (await this.hasPasswordAnywhere()) return 'form';
+      const page = await this.run<LoginPageState>(loginPageStateScript(), 2500);
+      if (page && !page.looksLogin) return 'left';
+      if (Date.now() > deadline) return 'timeout';
+      await sleep(500);
+    }
+  }
+
   private async autoLogin(): Promise<'ok' | 'manual'> {
-    const probe = await this.run<LoginProbe>(probeScript());
+    let probe: LoginProbe | null = null;
+    for (let i = 0; i < 3 && !probe; i++) {
+      if (i) await sleep(800);
+      probe = await this.run<LoginProbe>(probeScript());
+    }
     if (!probe) {
       this.detail = '无法读取登录页';
       return 'manual';
@@ -1336,15 +1457,16 @@ export class KvmSession {
     if (!probe.hasPassword) {
       const clicked = await this.run<string | null>(consentScript(), 4000);
       if (clicked) await sleep(600);
-      // iDRAC/iBMC render the form from a SPA; poll tightly so the login
-      // starts as soon as it exists instead of up to 500 ms late.
-      for (let i = 0; i < 20; i++) {
-        if (await this.hasPasswordAnywhere()) break;
-        await sleep(250);
-      }
     }
 
-    if (!(await this.hasPasswordAnywhere())) return 'ok';
+    if (!(await this.hasPasswordAnywhere())) {
+      const state = await this.waitForLoginForm(25_000);
+      if (state === 'left') return 'ok';
+      if (state === 'timeout') {
+        this.detail = '登录页加载超时（BMC 响应过慢）';
+        return this.loginRetried ? 'manual' : this.retryLogin(this.detail);
+      }
+    }
 
     // iDRAC: all GUI sessions occupied -> kick them once, then retry login.
     const limited = await this.run<boolean>(sessionLimitScript(), 2500);
@@ -1409,11 +1531,16 @@ export class KvmSession {
     for (let i = 0; ; i++) {
       await sleep(i < 12 ? 250 : 500);
       if (!(await this.hasPasswordAnywhere())) {
-        if (probe.forceChange) {
-          this.detail = '该设备要求修改默认密码，请手动完成';
-          return 'manual';
+        // A form that is being replaced can vanish for a moment; only call it
+        // logged in once the page has actually moved off the login page.
+        const page = await this.run<LoginPageState>(loginPageStateScript(), 2000);
+        if (!page || !page.looksLogin) {
+          if (probe.forceChange) {
+            this.detail = '该设备要求修改默认密码，请手动完成';
+            return 'manual';
+          }
+          return 'ok';
         }
-        return 'ok';
       }
       // Some firmware raises its default-password notice only after the first
       // click; the overlay then swallows every later click on "Log in".
@@ -1481,15 +1608,17 @@ export class KvmSession {
         return 'manual';
       }
     }
+    const reason = describeLoginError(error);
+    const plain = !error.trim() || reason === error.trim();
     if (!this.loginRetried) {
       this.loginRetried = true;
-      this.detail = `登录未成功（${describeLoginError(error)}），正在重试`;
+      this.detail = plain ? `${reason}，正在重试` : `登录未成功（${reason}），正在重试`;
       this.hooks.onUpdate(this);
       await sleep(600);
       await this.load(this.baseUrl());
       return this.autoLogin();
     }
-    this.detail = `登录失败：${describeLoginError(error)}`;
+    this.detail = plain ? reason : `登录失败：${reason}`;
     return 'manual';
   }
 
@@ -1512,12 +1641,11 @@ export class KvmSession {
 
   /** restgui 7.x strips the URL token; it stays available in sessionStorage. */
   private async readDellXsrfToken(wc: Electron.WebContents): Promise<string> {
-    const token = await wc
-      .executeJavaScript(
-        `(() => { try { const a = JSON.parse(sessionStorage.getItem('authData') || 'null'); return a && typeof a.token === 'string' ? a.token : ''; } catch { return ''; } })()`,
-        true,
-      )
-      .catch(() => '');
+    const token = await this.viewExec(
+      `(() => { try { const a = JSON.parse(sessionStorage.getItem('authData') || 'null'); return a && typeof a.token === 'string' ? a.token : ''; } catch { return ''; } })()`,
+      3000,
+      wc,
+    );
     return typeof token === 'string' ? token : '';
   }
 
@@ -1527,23 +1655,24 @@ export class KvmSession {
    * window and poll it from here instead.
    */
   private async launchDellDirect(wc: Electron.WebContents, token: string): Promise<string> {
-    await wc
-      .executeJavaScript(
-        `(() => {
-           window.__dellLaunch = null;
-           fetch('/sysmgmt/2015/server/vconsole', { headers: { 'XSRF-TOKEN': ${JSON.stringify(token)} }, credentials: 'same-origin' })
-             .then(r => (r.ok ? r.text() : ('HTTP ' + r.status)))
-             .then(t => { window.__dellLaunch = t || ' '; })
-             .catch(() => { window.__dellLaunch = ' '; });
-           return true;
-         })()`,
-        true,
-      )
-      .catch(() => undefined);
+    await this.viewExec(
+      `(() => {
+         window.__dellLaunch = null;
+         fetch('/sysmgmt/2015/server/vconsole', { headers: { 'XSRF-TOKEN': ${JSON.stringify(token)} }, credentials: 'same-origin' })
+           .then(r => (r.ok ? r.text() : ('HTTP ' + r.status)))
+           .then(t => { window.__dellLaunch = t || ' '; })
+           .catch(() => { window.__dellLaunch = ' '; });
+         return true;
+       })()`,
+      3000,
+      wc,
+    );
     for (let i = 0; i < 60; i++) {
-      const v = await wc
-        .executeJavaScript('typeof window.__dellLaunch === "string" ? window.__dellLaunch : ""', true)
-        .catch(() => '');
+      const v = await this.viewExec(
+        'typeof window.__dellLaunch === "string" ? window.__dellLaunch : ""',
+        2000,
+        wc,
+      );
       if (typeof v === 'string' && v.trim()) return v;
       await sleep(50);
     }
@@ -1552,15 +1681,14 @@ export class KvmSession {
 
   /** True for the pre-SPA restgui (AngularJS) shells of iDRAC 6.x/7.x/8.x. */
   private async isClassicRestgui(wc: Electron.WebContents): Promise<boolean> {
-    const flag = await wc
-      .executeJavaScript(
-        `(() => {
-           if (document.querySelector('app-root')) return false;
-           return Boolean(document.querySelector('[ng-app],[ng-controller],script[src*="/js/app.js"]'));
-         })()`,
-        true,
-      )
-      .catch(() => false);
+    const flag = await this.viewExec(
+      `(() => {
+         if (document.querySelector('app-root')) return false;
+         return Boolean(document.querySelector('[ng-app],[ng-controller],script[src*="/js/app.js"]'));
+       })()`,
+      2500,
+      wc,
+    );
     return flag === true;
   }
 
@@ -1595,15 +1723,14 @@ export class KvmSession {
   private async readClassicDellSession(
     wc: Electron.WebContents,
   ): Promise<{ vcsid: string; key2: string; ip: string; port: string }> {
-    const raw = await wc
-      .executeJavaScript(
-        `(() => {
-           const g = (k) => { try { return sessionStorage.getItem(k) || ''; } catch (e) { return ''; } };
-           return { vcsid: g('VCSID'), key2: g('VCSID2'), ip: g('ip'), port: g('kvmport') };
-         })()`,
-        true,
-      )
-      .catch(() => null);
+    const raw = await this.viewExec(
+      `(() => {
+         const g = (k) => { try { return sessionStorage.getItem(k) || ''; } catch (e) { return ''; } };
+         return { vcsid: g('VCSID'), key2: g('VCSID2'), ip: g('ip'), port: g('kvmport') };
+       })()`,
+      2500,
+      wc,
+    );
     if (!raw || typeof raw !== 'object') return { vcsid: '', key2: '', ip: '', port: '' };
     const r = raw as Record<string, unknown>;
     const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -2222,6 +2349,9 @@ export class KvmSession {
         1200,
       ).catch(() => false);
       if (stillLogin) return;
+      // A login page whose form has not rendered yet is not a logged-in page.
+      const page = await this.run<LoginPageState>(loginPageStateScript(), 2000);
+      if (page?.looksLogin) return;
       if (this.manualTimer) clearInterval(this.manualTimer);
       this.manualTimer = undefined;
       this.setState('kvm', '检测到登录成功，正在打开控制台');
@@ -2537,7 +2667,8 @@ export class KvmSession {
     const wc = this.view.webContents;
     if (wc.isDestroyed()) return;
     try {
-      await wc.insertCSS(`
+      await Promise.race([
+        wc.insertCSS(`
         #__kvm_frame_border {
           position: fixed; inset: 0; border-radius: 10px; pointer-events: none;
           box-shadow: inset 0 0 0 1px rgba(128, 136, 145, 0.55);
@@ -2553,8 +2684,10 @@ export class KvmSession {
             radial-gradient(circle at 100% 0, transparent 10px, var(--kvm-corner, #07090f) 10px) bottom left / 10px 10px no-repeat,
             radial-gradient(circle at 0 0, transparent 10px, var(--kvm-corner, #07090f) 10px) bottom right / 10px 10px no-repeat;
         }
-      `);
-      await wc.executeJavaScript(
+      `),
+        sleep(2000),
+      ]);
+      await this.viewExec(
         `(() => {
           const root = document.body || document.documentElement;
           let el = document.getElementById('__kvm_frame_border');
@@ -2571,7 +2704,7 @@ export class KvmSession {
           }
           return true;
         })()`,
-        true,
+        2500,
       );
     } catch {
       /* page may forbid injection */
@@ -3037,8 +3170,8 @@ export class KvmSession {
       ).catch(() => false);
       if (ami) this.amiUi = true;
     }
-    await wc
-      .executeJavaScript(
+    await this
+      .viewExec(
         `(() => {
           if (window.__kvmPatchedOpen) return true;
           window.__kvmPatchedOpen = true;
@@ -3076,7 +3209,8 @@ export class KvmSession {
           };
           return true;
         })()`,
-        true,
+        3000,
+        wc,
       )
       .catch(() => undefined);
   }
@@ -3972,7 +4106,8 @@ export class KvmSession {
     if (!this.webView || this.webView.webContents.isDestroyed()) return;
     const wc = this.webView.webContents;
     try {
-      await wc.insertCSS(`
+      await Promise.race([
+        wc.insertCSS(`
         #__kvm_frame_border {
           position: fixed; inset: 0; border-radius: 10px; pointer-events: none;
           box-shadow: inset 0 0 0 1px rgba(128, 136, 145, 0.55);
@@ -3988,8 +4123,10 @@ export class KvmSession {
             radial-gradient(circle at 100% 0, transparent 10px, var(--kvm-corner, #07090f) 10px) bottom left / 10px 10px no-repeat,
             radial-gradient(circle at 0 0, transparent 10px, var(--kvm-corner, #07090f) 10px) bottom right / 10px 10px no-repeat;
         }
-      `);
-      await wc.executeJavaScript(
+      `),
+        sleep(2000),
+      ]);
+      await this.viewExec(
         `(() => {
           const root = document.body || document.documentElement;
           let el = document.getElementById('__kvm_frame_border');
@@ -4006,7 +4143,8 @@ export class KvmSession {
           }
           return true;
         })()`,
-        true,
+        2500,
+        wc,
       );
     } catch {
       /* ignore */
