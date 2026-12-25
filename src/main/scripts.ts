@@ -37,6 +37,37 @@ export function consentScript(): string {
   })()`;
 }
 
+/**
+ * Re-enable alert()/confirm()/prompt() on firmware pages. Electron dialogs are
+ * disabled in these views (a modal from a view child never paints, it merely
+ * freezes the page), so AMI/Inspur's Save button — `confirm(msg) && save()` —
+ * silently did nothing. The preload exposes a synchronous bridge to a real
+ * message box owned by the main process.
+ */
+export function dialogBridgeScript(): string {
+  return `(() => {
+    const host = window.__kvmHost;
+    if (!host || !host.dialog) return false;
+    if (window.__kvmDialogBridge) return true;
+    window.__kvmDialogBridge = true;
+    const bridge = host.dialog;
+    const text = (v) => (v === undefined || v === null ? '' : String(v));
+    window.alert = function (message) {
+      try { bridge.alert(text(message)); } catch (e) {}
+    };
+    window.confirm = function (message) {
+      try { return bridge.confirm(text(message)) === true; } catch (e) { return false; }
+    };
+    window.prompt = function (message, value) {
+      try {
+        const answer = bridge.prompt(text(message), text(value));
+        return typeof answer === 'string' ? answer : null;
+      } catch (e) { return null; }
+    };
+    return true;
+  })()`;
+}
+
 /** returns { hasForm: boolean, hasPassword: boolean, title, url } */
 export function probeScript(): string {
   return `(() => {

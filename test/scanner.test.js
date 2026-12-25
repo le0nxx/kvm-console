@@ -7,6 +7,7 @@ const {
   hostCount,
   hostsInCidr,
   matchKnown,
+  redfishHostIdentity,
 } = require('../dist/main/scanner.js');
 
 test('parseArpTable reads ip neigh output', () => {
@@ -85,4 +86,48 @@ test('matchKnown ignores an address record that names another model', () => {
   assert.deepEqual(matchKnown(known, { model: 'PowerEdge R760xa' }, '192.168.8.11', 443), []);
   // Same model and address: still a candidate.
   assert.equal(matchKnown(known, { model: 'PowerEdge R660' }, '192.168.8.11', 443).length, 1);
+});
+
+test('redfishHostIdentity reads IEIT/Inspur identity out of the OEM Public block', () => {
+  // Live /redfish/v1 of an NF5280-A7 (IEIT SYSTEMS, Redfish 1.13): no Vendor,
+  // no Product, no top-level SerialNumber.
+  const root = {
+    RedfishVersion: '1.13.0',
+    Oem: {
+      Public: {
+        ManagementIPv4: '192.168.8.9',
+        Manufacturer: 'IEIT SYSTEMS',
+        Model: 'NF5280-A7-A0-R0-00',
+        SerialNumber: '28DB15993',
+      },
+    },
+  };
+  assert.deepEqual(redfishHostIdentity(root), {
+    vendor: 'inspur',
+    model: 'NF5280-A7-A0-R0-00',
+    serial: '28DB15993',
+  });
+});
+
+test('redfishHostIdentity keeps the Huawei/xFusion and Dell shapes', () => {
+  const huawei = {
+    RedfishVersion: '1.8.0',
+    Vendor: 'Huawei',
+    Product: 'iBMC',
+    SerialNumber: '2106186291X3S4000265',
+    Oem: { Huawei: { ProductName: '2288H V6', SerialNumber: '2106186291X3S4000265' } },
+  };
+  assert.deepEqual(redfishHostIdentity(huawei), {
+    vendor: 'huawei',
+    model: '2288H V6',
+    serial: '2106186291X3S4000265',
+  });
+
+  const dell = {
+    RedfishVersion: '1.15.0',
+    Vendor: 'Dell',
+    Product: 'Integrated Dell Remote Access Controller',
+    Oem: { Dell: { ServiceTag: '6GPHJ23' } },
+  };
+  assert.deepEqual(redfishHostIdentity(dell), { vendor: 'dell', serial: '6GPHJ23' });
 });

@@ -36,6 +36,9 @@ interface OemIdentity {
   SerialNumber?: string;
   ProductSerialNumber?: string;
   ProductName?: string;
+  /** IEIT/Inspur (and some white labels) put the machine here instead. */
+  Manufacturer?: string;
+  Model?: string;
 }
 
 /** Fields of `/redfish/v1` that the scanner reads back. */
@@ -44,7 +47,53 @@ interface RedfishIdentity {
   Vendor?: string;
   Product?: string;
   SerialNumber?: string;
-  Oem?: { Dell?: OemIdentity; Huawei?: OemIdentity; xFusion?: OemIdentity };
+  Oem?: {
+    Dell?: OemIdentity;
+    Huawei?: OemIdentity;
+    xFusion?: OemIdentity;
+    Public?: OemIdentity;
+  };
+}
+
+export interface RedfishHostIdentity {
+  vendor?: VendorId;
+  model?: string;
+  serial?: string;
+}
+
+/**
+ * Machine identity out of a `/redfish/v1` service root. IEIT/Inspur and other
+ * white-label AMI builds leave Vendor/Product empty and describe the machine
+ * only in the OEM Public block, so that block has to be part of the guess.
+ */
+export function redfishHostIdentity(identity: RedfishIdentity): RedfishHostIdentity {
+  const pub = identity.Oem?.Public;
+  const vendor = detectVendor(
+    [
+      identity.Vendor,
+      identity.Product,
+      identity.Oem?.Huawei?.ProductName,
+      identity.Oem?.xFusion?.ProductName,
+      pub?.Manufacturer,
+      pub?.Model,
+    ]
+      .filter(Boolean)
+      .join(' '),
+  );
+  const out: RedfishHostIdentity = {};
+  if (vendor) out.vendor = vendor;
+  let serial = identity.SerialNumber ? String(identity.SerialNumber) : '';
+  const oemSerial =
+    identity.Oem?.Dell?.ServiceTag ??
+    identity.Oem?.Huawei?.SerialNumber ??
+    identity.Oem?.Huawei?.ProductSerialNumber ??
+    identity.Oem?.xFusion?.SerialNumber ??
+    pub?.SerialNumber;
+  if (oemSerial) serial = String(oemSerial);
+  if (serial) out.serial = serial;
+  const model = identity.Oem?.Huawei?.ProductName ?? identity.Oem?.xFusion?.ProductName ?? pub?.Model;
+  if (model) out.model = String(model);
+  return out;
 }
 
 export interface LocalSubnet {
@@ -254,6 +303,33 @@ export function matchKnown(
   return out;
 }
 
+/**
+ * Read `/redfish/v1`. A BMC that just booted (or just had network settings
+ * applied) can stall its first answer; one slower retry is far better than
+ * writing the host off as an unknown device for the whole scan.
+ */
+async function probeRedfishRoot(
+  origin: string,
+): Promise<{ root: HttpResult | null; identity: RedfishIdentity | null }> {
+  for (const timeout of [2500, 6000]) {
+    try {
+      const root = await httpGet(`${origin}/redfish/v1`, { accept: 'application/json', timeout });
+      let identity: RedfishIdentity | null = null;
+      try {
+        identity = JSON.parse(root.body);
+      } catch {
+        identity = null;
+      }
+      if (root.status === 200 && identity && identity.RedfishVersion) return { root, identity };
+      // The BMC answered; asking again will not change the answer.
+      return { root, identity };
+    } catch {
+      /* timeout or connection reset: try once more, slower */
+    }
+  }
+  return { root: null, identity: null };
+}
+
 function candidateCredentials(vendor: VendorId | undefined): Array<{ u: string; p: string }> {
   if (vendor) {
     const preset = VENDORS.find((v) => v.id === vendor);
@@ -313,28 +389,15 @@ export async function scanSubnet(
     const origin = `${entry.scheme}://${entry.ip}:${entry.port}`;
 
     try {
-      const root = await httpGet(`${origin}/redfish/v1`, { accept: 'application/json' });
-      host.latencyMs = root.latencyMs;
-      let identity: RedfishIdentity | null = null;
-      try {
-        identity = JSON.parse(root.body);
-      } catch {
-        identity = null;
-      }
-      if (root.status === 200 && identity && identity.RedfishVersion) {
+      const { root, identity } = await probeRedfishRoot(origin);
+      if (root) host.latencyMs = root.latencyMs;
+      if (root && root.status === 200 && identity && identity.RedfishVersion) {
         host.redfish = true;
-        const vendorText = `${identity.Vendor ?? ''} ${identity.Product ?? ''} ${identity.Oem?.Huawei?.ProductName ?? ''}`;
-        host.vendor = detectVendor(vendorText);
+        const info = redfishHostIdentity(identity);
+        host.vendor = info.vendor;
+        if (info.serial) host.serial = info.serial;
+        if (info.model) host.model = info.model;
         host.title = identity.Product || identity.Vendor;
-        if (identity.SerialNumber) host.serial = String(identity.SerialNumber);
-        const oemSerial =
-          identity.Oem?.Dell?.ServiceTag ??
-          identity.Oem?.Huawei?.SerialNumber ??
-          identity.Oem?.Huawei?.ProductSerialNumber ??
-          identity.Oem?.xFusion?.SerialNumber;
-        if (oemSerial) host.serial = String(oemSerial);
-        const oemProduct = identity.Oem?.Huawei?.ProductName ?? identity.Oem?.xFusion?.ProductName;
-        if (oemProduct) host.model = String(oemProduct);
 
         if (host.vendor === 'dell') {
           try {
@@ -348,14 +411,19 @@ export async function scanSubnet(
           }
         }
 
-        /** Adopt the saved record that belongs to this machine, if any. */
+        /**
+         * Saved records that may belong to this machine. Only a serial match is
+         * proof: an address match is a guess until its login actually works, so
+         * it must not paint this host with another machine's model and serial.
+         */
         const adopt = (): KnownHost[] => {
           const matched = matchKnown(options.known, host, entry.ip, entry.port);
-          if (matched.length) {
+          const sn = normSn(host.serial);
+          const strong = sn ? matched.find((k) => normSn(k.serial) === sn) : undefined;
+          if (strong) {
             host.saved = true;
-            host.savedUsername = matched[0].username;
-            if (!host.model && matched[0].model) host.model = matched[0].model;
-            if (!host.serial && matched[0].serial) host.serial = matched[0].serial;
+            host.savedUsername = strong.username;
+            if (!host.model && strong.model) host.model = strong.model;
           }
           return matched;
         };
@@ -371,19 +439,25 @@ export async function scanSubnet(
               const systems = await httpGet(`${origin}/redfish/v1/Systems`, {
                 accept: 'application/json',
                 auth: { username: cred.u, password: cred.p },
+                timeout: 5000,
               });
               if (systems.status !== 200) return false;
               host.credential = { username: cred.u, password: cred.p };
               const isDefault = candidateCredentials(host.vendor).some(
                 (c) => c.u === cred.u && c.p === cred.p,
               );
-              host.savedCredential = Boolean(
-                !isDefault &&
-                  matchKnown(options.known, host, entry.ip, entry.port).some(
-                    (k) => k.username === cred.u && k.password === cred.p,
-                  ),
+              const stored = matchKnown(options.known, host, entry.ip, entry.port).find(
+                (k) => k.username === cred.u && k.password === cred.p,
               );
-              if (host.savedCredential) host.saved = true;
+              host.savedCredential = Boolean(!isDefault && stored);
+              if (stored) {
+                // A saved login that really works confirms which record this
+                // machine is, even when the BMC reports no serial of its own.
+                host.saved = true;
+                host.savedUsername = cred.u;
+                if (!host.model && stored.model) host.model = stored.model;
+                if (!host.serial && stored.serial) host.serial = stored.serial;
+              }
               try {
                 const parsed = JSON.parse(systems.body);
                 const member = parsed?.Members?.[0]?.['@odata.id'];
@@ -391,6 +465,7 @@ export async function scanSubnet(
                   const sys = await httpGet(`${origin}${member}`, {
                     accept: 'application/json',
                     auth: { username: cred.u, password: cred.p },
+                    timeout: 5000,
                   });
                   const detail = JSON.parse(sys.body);
                   const model = serverModel(detail);

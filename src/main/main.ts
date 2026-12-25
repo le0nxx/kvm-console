@@ -1055,6 +1055,70 @@ function registerIpc(): void {
     return true;
   });
 
+  // BMC pages run with JS dialogs disabled (a modal from a view child never
+  // paints); their alert/confirm/prompt come here so the user actually sees
+  // them. confirm()/prompt() are synchronous for the page, so this handler is
+  // synchronous too: the renderer blocks until the message box is answered.
+  ipcMain.on(
+    'session:js-dialog',
+    (event, input: { kind?: string; message?: string; defaultValue?: string }) => {
+      const kind = input?.kind === 'alert' ? 'alert' : input?.kind === 'prompt' ? 'prompt' : 'confirm';
+      const message = String(input?.message ?? '').trim();
+      const confirmKeys = app.getLocale().toLowerCase().startsWith('zh')
+        ? { ok: '确定', cancel: '取消' }
+        : { ok: 'OK', cancel: 'Cancel' };
+      try {
+        const session = sessionForWebContents(event.sender.id);
+        const host = session?.device.host || '';
+        const name = session?.device.model || session?.device.name || host;
+        const detail = host ? `${name} · ${host}` : '';
+        if (!win || win.isDestroyed()) {
+          event.returnValue = kind === 'alert' ? true : kind === 'prompt' ? null : false;
+          return;
+        }
+        if (kind === 'alert') {
+          dialog.showMessageBoxSync(win, {
+            type: 'info',
+            title: 'KVM Console',
+            message: message || ' ',
+            detail,
+            buttons: [confirmKeys.ok],
+            defaultId: 0,
+            noLink: true,
+          });
+          event.returnValue = true;
+          return;
+        }
+        if (kind === 'prompt') {
+          dialog.showMessageBoxSync(win, {
+            type: 'info',
+            title: 'KVM Console',
+            message: message || ' ',
+            detail: [detail, '该页面需要输入内容，请直接在页面中填写'].filter(Boolean).join('\n'),
+            buttons: [confirmKeys.cancel],
+            defaultId: 0,
+            noLink: true,
+          });
+          event.returnValue = null;
+          return;
+        }
+        const answer = dialog.showMessageBoxSync(win, {
+          type: 'question',
+          title: 'KVM Console',
+          message: message || '确认操作？',
+          detail,
+          buttons: [confirmKeys.ok, confirmKeys.cancel],
+          defaultId: 0,
+          cancelId: 1,
+          noLink: true,
+        });
+        event.returnValue = answer === 0;
+      } catch {
+        event.returnValue = kind === 'alert' ? true : kind === 'prompt' ? null : false;
+      }
+    },
+  );
+
   ipcMain.on('shortcut-key', (event, input: { control: boolean; shift: boolean; alt: boolean; meta: boolean; key: string; code?: string }) => {
     debugShortcut({ src: 'preload', ...input });
     if (shortcutCapture) {

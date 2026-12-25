@@ -24,6 +24,7 @@ import type { VncBridge } from './vnc';
 import {
   consentScript,
   describeLoginError,
+  dialogBridgeScript,
   dismissDialogScript,
   dismissPostLoginScript,
   fallbackFillScript,
@@ -665,6 +666,26 @@ export class KvmSession {
     return !!this.consoleWin;
   }
 
+  /**
+   * Firmware pages run with JS dialogs disabled; give their alert/confirm/prompt
+   * a real message box so buttons like Inspur/AMI's Save actually work.
+   */
+  private wireDialogBridge(wc: Electron.WebContents): void {
+    const inject = (frame: Electron.WebFrameMain) => {
+      void this.frameExec(frame, dialogBridgeScript(), 2000).catch(() => undefined);
+    };
+    wc.on('frame-created', (_e, details) => {
+      if (details.frame) inject(details.frame);
+    });
+    wc.on('did-frame-finish-load', () => {
+      try {
+        for (const frame of wc.mainFrame.framesInSubtree) inject(frame);
+      } catch {
+        /* frame may be gone */
+      }
+    });
+  }
+
   /** Last-resort shortcut hook for cross-origin iframes where a preload may not run. */
   private hookFrameShortcuts(wc: Electron.WebContents): void {
     const inject = (frame: Electron.WebFrameMain) => {
@@ -688,6 +709,7 @@ export class KvmSession {
         )
         .catch(() => undefined);
     };
+    this.wireDialogBridge(wc);
     wc.on('frame-created', (_e, details) => { if (details.frame) inject(details.frame); });
     wc.on('did-frame-finish-load', () => {
       try {
@@ -4025,6 +4047,7 @@ export class KvmSession {
       this.hooks.onConsoleContents?.(this.webView.webContents);
       // The dashboard in this pane starts the console the same way; without
       // the patch its popup is denied and the firmware reports a blocker.
+      this.wireDialogBridge(this.webView.webContents);
       this.webView.webContents.on('did-finish-load', () => {
         void this.patchPopupBridgeOn(this.webView!.webContents).catch(() => undefined);
       });

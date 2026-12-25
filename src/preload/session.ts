@@ -28,8 +28,33 @@ window.addEventListener(
   true,
 );
 
+const jsDialog = (kind: 'alert' | 'confirm' | 'prompt', message: string, defaultValue?: string): unknown => {
+  try {
+    return ipcRenderer.sendSync('session:js-dialog', {
+      kind,
+      message: String(message ?? ''),
+      defaultValue: defaultValue === undefined ? '' : String(defaultValue),
+    });
+  } catch {
+    return kind === 'alert' ? true : kind === 'prompt' ? null : false;
+  }
+};
+
 // Lets vendor pages hand their popup console URL to the host so it can be
 // embedded in the tile instead of a separate window (AMI MegaRAC viewer.html).
+// The dialogs are blocked inside these views (disableDialogs), which silently
+// breaks firmware confirmations such as AMI/Inspur's Save button; route them to
+// a real message box in the main process instead.
 contextBridge.exposeInMainWorld('__kvmHost', {
   embedViewer: (url: string) => ipcRenderer.send('session:openViewer', url),
+  dialog: {
+    alert: (message: string) => {
+      jsDialog('alert', message);
+    },
+    confirm: (message: string) => jsDialog('confirm', message) === true,
+    prompt: (message: string, defaultValue?: string) => {
+      const answer = jsDialog('prompt', message, defaultValue);
+      return typeof answer === 'string' ? answer : null;
+    },
+  },
 });

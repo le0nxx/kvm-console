@@ -733,13 +733,13 @@ function savedDeviceFor(ip, port, serial, model) {
     const bySerial = list.find((d) => (d.serial || '').trim().toUpperCase() === sn);
     if (bySerial) return bySerial;
   }
-  return list.find(
-    (d) =>
-      d.host === ip &&
-      (d.port || 443) === (port || 443) &&
-      d.hasPassword &&
-      !identityConflict(d, host),
+  const atAddress = list.filter(
+    (d) => d.host === ip && (d.port || 443) === (port || 443) && !identityConflict(d, host),
   );
+  // Without any identity from the host, an address that holds several machines
+  // cannot say which one answered: show nothing rather than the wrong model.
+  if (!sn && !(model || '').trim() && atAddress.length > 1) return undefined;
+  return atAddress.find((d) => d.hasPassword);
 }
 
 function renderScan() {
