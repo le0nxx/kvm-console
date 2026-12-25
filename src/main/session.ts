@@ -399,6 +399,7 @@ interface LoginProbe {
 
 interface LoginPageState {
   looksLogin: boolean;
+  routed?: boolean;
   title: string;
   url: string;
 }
@@ -574,6 +575,8 @@ export class KvmSession {
   private loginPass = '';
   private limitRetried = false;
   private loginRetried = false;
+  /** When the current start first saw a non-login page without an app route. */
+  private loginLeftAt = 0;
   /** iDRAC web sessions: baseline before logging in (null = unreadable), then ours. */
   private dellSessionsBefore: string[] | null = null;
   private dellOwnSessions: string[] = [];
@@ -1097,6 +1100,7 @@ export class KvmSession {
     this.startedAt = Date.now();
     this.limitRetried = false;
     this.loginRetried = false;
+    this.loginLeftAt = 0;
     this.jnlpRecovered = false;
     this.vncActive = false;
     this.stopHealth();
@@ -1449,11 +1453,41 @@ export class KvmSession {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       if (await this.hasPasswordAnywhere()) return 'form';
-      const page = await this.run<LoginPageState>(loginPageStateScript(), 2500);
-      if (page && !page.looksLogin) return 'left';
+      if (await this.loginPageGone()) return 'left';
       if (Date.now() > deadline) return 'timeout';
       await sleep(500);
     }
+  }
+
+  /**
+   * True once the page has genuinely moved past the login screen. SPA BMCs
+   * (iBMC/xFusion) boot through an empty document at `/` before routing to
+   * `#/login`, so "no password field yet" is not "already logged in": the
+   * empty shell must not count, and the verdict has to hold for a moment.
+   */
+  private async loginPageGone(): Promise<boolean> {
+    const first = await this.run<LoginPageState>(loginPageStateScript(), 2000);
+    if (!first || first.looksLogin) {
+      this.loginLeftAt = 0;
+      return false;
+    }
+    const settled = await this.run<boolean>(
+      `Boolean(document.readyState !== 'loading' && document.body && document.body.innerText.trim().length > 20)`,
+      1500,
+    );
+    if (!settled) {
+      this.loginLeftAt = 0;
+      return false;
+    }
+    if (!first.routed) {
+      // No route in the URL yet: an SPA can still be on its way to the login
+      // screen, so only believe it after the page stays this way for a while.
+      if (!this.loginLeftAt) this.loginLeftAt = Date.now();
+      if (Date.now() - this.loginLeftAt < 5000) return false;
+    }
+    await sleep(400);
+    const second = await this.run<LoginPageState>(loginPageStateScript(), 2000);
+    return Boolean(second && !second.looksLogin);
   }
 
   private async autoLogin(): Promise<'ok' | 'manual'> {
@@ -1555,8 +1589,7 @@ export class KvmSession {
       if (!(await this.hasPasswordAnywhere())) {
         // A form that is being replaced can vanish for a moment; only call it
         // logged in once the page has actually moved off the login page.
-        const page = await this.run<LoginPageState>(loginPageStateScript(), 2000);
-        if (!page || !page.looksLogin) {
+        if (await this.loginPageGone()) {
           if (probe.forceChange) {
             this.detail = '该设备要求修改默认密码，请手动完成';
             return 'manual';

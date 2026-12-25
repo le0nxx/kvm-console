@@ -95,9 +95,13 @@ export function loginPageStateScript(): string {
   return `(() => {
     const title = document.title || '';
     const href = location.href || '';
+    const hash = location.hash || '';
     const looksLogin = /login|sign[\\s-]?in|登录|登陆/i.test(title) ||
       /start[.]html|[/#]login/i.test(href);
-    return { looksLogin, title, url: href };
+    // A hash route inside the app (iBMC \`#/navigate/home\`, AMI \`#dashboard\`,
+    // iDRAC \`#/\`) is positive evidence the SPA is past its login screen.
+    const routed = hash.length > 1 && !/^#\\/?login/i.test(hash);
+    return { looksLogin, routed, title, url: href };
   })()`;
 }
 

@@ -27,7 +27,8 @@ function page({
   href = 'https://192.168.8.18/restgui/start.html',
 } = {}) {
   const document = { activeElement: null, body: { innerText: body }, title };
-  const location = { href };
+  const hash = /#[^\s]*/.exec(href)?.[0] ?? '';
+  const location = { href, hash };
   const make = (type, name, value, canFocus) => {
     const el = {
       type,
@@ -143,5 +144,30 @@ test('a login page without its form is still recognised as a login page', async 
     href: 'https://192.168.8.18/restgui/index.html?27f00dcef7fe8e7cd2#/',
     body: 'System Overview Power Thermal',
   });
-  assert.equal((await run(dashboard, loginPageStateScript())).looksLogin, false);
+  const state = await run(dashboard, loginPageStateScript());
+  assert.equal(state.looksLogin, false);
+  assert.equal(state.routed, true);
+});
+
+test('an SPA that has not routed yet is neither a login page nor inside the app', async () => {
+  // iBMC/xFusion: `https://192.168.8.12/` with an empty body right after load;
+  // the form only appears once it routes to `#/login` (~250 ms later).
+  const boot = page({ title: 'iBMC 192.168.8.12', href: 'https://192.168.8.12/', body: '' });
+  const bootState = await run(boot, loginPageStateScript());
+  assert.equal(bootState.looksLogin, false);
+  assert.equal(bootState.routed, false);
+
+  const login = page({ title: 'iBMC 192.168.8.12', href: 'https://192.168.8.12/#/login' });
+  const loginState = await run(login, loginPageStateScript());
+  assert.equal(loginState.looksLogin, true);
+  assert.equal(loginState.routed, false);
+
+  const consoleRoute = page({ title: 'iBMC 192.168.8.12', href: 'https://192.168.8.12/#/kvm_h5' });
+  const consoleState = await run(consoleRoute, loginPageStateScript());
+  assert.equal(consoleState.looksLogin, false);
+  assert.equal(consoleState.routed, true);
+
+  // AMI/Inspur uses `#login` and `#dashboard` instead of `#/...`.
+  assert.equal((await run(page({ href: 'https://192.168.8.9/#login' }), loginPageStateScript())).looksLogin, true);
+  assert.equal((await run(page({ href: 'https://192.168.8.9/#dashboard' }), loginPageStateScript())).routed, true);
 });
