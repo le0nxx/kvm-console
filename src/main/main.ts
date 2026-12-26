@@ -910,6 +910,7 @@ async function createWindow(): Promise<void> {
       }
     },
     (wc) => wireConsoleContents(wc),
+    (id) => void showBmcWeb(id),
   );
   registerIpc();
   startLayoutGuard();
@@ -1009,12 +1010,15 @@ async function bootstrapDevice(id: string): Promise<void> {
   }
 
   if (vendor === 'dell') {
+    const was = device.license?.state;
     const result = await ensureDellLicense(device, password);
     store.updateMeta(id, { license: result });
     manager.get(id)?.patchDevice({ license: result });
     schedulePush();
-    if (result.state === 'activated') {
-      // Console menu only appears after the license is applied; retry the flow.
+    // Console menu only appears after the license is applied, and a license
+    // imported by hand in the BMC web UI only shows up here — retry the flow
+    // when the license became usable.
+    if (result.state === 'activated' || (result.state === 'ok' && was && was !== 'ok')) {
       setTimeout(() => void manager.get(id)?.start(), 1500);
     }
   }
@@ -1032,6 +1036,35 @@ function connectDevice(input: DeviceInput & { ephemeral?: boolean }): string {
   setMode('grid');
   void bootstrapDevice(device.id);
   return device.id;
+}
+
+function applyWeb(id: string, show: boolean): boolean {
+  const session = manager?.get(id);
+  if (!session) return false;
+  if (show && !session.webOpen) {
+    const res = session.toggleWeb();
+    if (res.created) {
+      win.contentView.addChildView(res.view);
+      wireConsoleContents(res.view.webContents);
+      res.view.webContents.setAudioMuted(true);
+    }
+  } else if (!show && session.webOpen) {
+    session.toggleWeb();
+  }
+  if (panelView) win.contentView.addChildView(panelView);
+  applyLayout();
+  schedulePush();
+  return session.webOpen;
+}
+
+/** Focus a tile and bring its BMC web page up (e.g. to import a licence). */
+function showBmcWeb(id: string): boolean {
+  const session = manager?.get(id);
+  if (!session) return false;
+  if (mode !== 'focus' || focusId !== id) setMode('focus', id);
+  if (!session.webOpen) return applyWeb(id, true);
+  schedulePush();
+  return true;
 }
 
 function registerIpc(): void {
@@ -1229,25 +1262,6 @@ function registerIpc(): void {
     session.typeText(String(text ?? ''));
     return true;
   });
-
-  const applyWeb = (id: string, show: boolean): boolean => {
-    const session = manager.get(id);
-    if (!session) return false;
-    if (show && !session.webOpen) {
-      const res = session.toggleWeb();
-      if (res.created) {
-        win.contentView.addChildView(res.view);
-        wireConsoleContents(res.view.webContents);
-        res.view.webContents.setAudioMuted(true);
-      }
-    } else if (!show && session.webOpen) {
-      session.toggleWeb();
-    }
-    if (panelView) win.contentView.addChildView(panelView);
-    applyLayout();
-    schedulePush();
-    return session.webOpen;
-  };
 
   ipcMain.handle('session:web', (_e, id: string) => {
     const session = manager.get(id);

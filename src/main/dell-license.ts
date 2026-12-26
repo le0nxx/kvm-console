@@ -13,6 +13,8 @@ export interface LicenseCandidate {
   evalDays?: number;
   transferable: boolean;
   label: string;
+  /** Service tag the license is issued for; empty for evaluation licenses. */
+  serviceTag: string;
 }
 
 export interface LicenseResult {
@@ -65,7 +67,8 @@ export function parseLicense(file: string): LicenseCandidate | null {
   const evalDays = Number(/<lns:Evaluation[^>]*lns:Duration="P(\d+)D"/i.exec(xml)?.[1] ?? 0) || undefined;
   const transferable = /<lns:TransferableLicense>\s*true/i.test(xml);
   const label = /<lns:lang_en>([^<]+)/i.exec(xml)?.[1]?.trim() ?? path.basename(file);
-  return { path: file, name: path.basename(file), xml, schema, soldAt, evalDays, transferable, label };
+  const serviceTag = /<lns:ServiceTag>\s*([^<\s]+)/i.exec(xml)?.[1]?.trim() ?? '';
+  return { path: file, name: path.basename(file), xml, schema, soldAt, evalDays, transferable, label, serviceTag };
 }
 
 export function scanLicenses(dirs = licenseDirs()): LicenseCandidate[] {
@@ -75,6 +78,62 @@ export function scanLicenses(dirs = licenseDirs()): LicenseCandidate[] {
     .map(parseLicense)
     .filter((x): x is LicenseCandidate => !!x)
     .sort((a, b) => b.soldAt - a.soldAt);
+}
+
+/** Service tag a license is bound to (from its XML), when the file is readable. */
+async function licenseServiceTag(client: RedfishClient, downloadUri: unknown): Promise<string> {
+  if (typeof downloadUri !== 'string' || !downloadUri) return '';
+  try {
+    const res = await client.raw('GET', downloadUri);
+    if (res.status < 200 || res.status >= 300) return '';
+    return /<lns:ServiceTag>\s*([^<\s]+)/i.exec(res.text || '')?.[1]?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Whether a recorded license verdict stops the Dell console from running: the
+ * license is installed but unusable (wrong service tag / import failed), or no
+ * license file was found at all. "Could not check" is not a blocker.
+ */
+export function licenseBlocksConsole(license: LicenseResult | undefined): boolean {
+  if (!license || license.state === 'ok' || license.state === 'activated') return false;
+  if (license.state === 'failed') return true;
+  return /许可文件/.test(license.note || '');
+}
+
+export type InstalledVerdict = 'ok' | 'expired' | 'unusable';
+
+/**
+ * Is an installed license usable? iDRAC reports a license issued for another
+ * service tag as installed-but-Critical; the virtual console then refuses to
+ * start, so health is as important as the expiration date.
+ */
+export function installedLicenseVerdict(
+  detail: { ExpirationDate?: string | null; Status?: { Health?: string } },
+  now = Date.now(),
+): InstalledVerdict {
+  const expiry = detail?.ExpirationDate ? Date.parse(detail.ExpirationDate) : 0;
+  if (expiry && expiry < now) return 'expired';
+  const health = String(detail?.Status?.Health ?? '').toLowerCase();
+  if (health && health !== 'ok') return 'unusable';
+  return 'ok';
+}
+
+const sameTag = (a: string | undefined, b: string | undefined): boolean => {
+  const x = (a || '').trim().toUpperCase();
+  const y = (b || '').trim().toUpperCase();
+  return Boolean(x && y && x === y);
+};
+
+/** Text for a license that is installed but unusable on this machine. */
+function unusableNote(description: string, boundTag: string, serial: string | undefined): string {
+  const desc = description ? `（${description}）` : '';
+  if (boundTag) {
+    return `许可不适用于本机：已安装的许可${desc}绑定服务标签 ${boundTag}，本机是 ${serial || '未知'}`;
+  }
+  return `许可不可用：已安装的许可${desc}状态异常`;
 }
 
 function generationOf(model: string): 'iDRAC8' | 'iDRAC9' | 'iDRAC10' {
@@ -143,17 +202,33 @@ export async function ensureDellLicense(device: Device, password: string): Promi
     installed = [];
   }
 
+  interface InstalledLicense {
+    ExpirationDate?: string | null;
+    Description?: string;
+    DownloadURI?: string;
+    Status?: { Health?: string; State?: string };
+  }
   let hasValid = false;
   const expired: string[] = [];
+  const unusable: string[] = [];
   for (const member of installed) {
     const id = member?.['@odata.id'];
     if (typeof id !== 'string') continue;
     try {
-      const detail = await client.getJson<{ ExpirationDate?: string }>(id);
-      const expiry = detail?.ExpirationDate ? Date.parse(detail.ExpirationDate) : 0;
-      if (expiry && expiry < Date.now()) expired.push(id);
-      else hasValid = true;
+      const detail = await client.getJson<InstalledLicense>(id);
+      const verdict = installedLicenseVerdict(detail);
+      if (verdict === 'expired') {
+        expired.push(id);
+        continue;
+      }
+      if (verdict === 'unusable') {
+        const boundTag = await licenseServiceTag(client, detail?.DownloadURI);
+        unusable.push(unusableNote(String(detail?.Description ?? ''), boundTag, device.serial));
+        continue;
+      }
+      hasValid = true;
     } catch {
+      // Unreadable detail: keep the benefit of the doubt.
       hasValid = true;
     }
   }
@@ -173,6 +248,12 @@ export async function ensureDellLicense(device: Device, password: string): Promi
       return score(b) - score(a) || b.soldAt - a.soldAt;
     });
   if (!candidates.length) {
+    if (unusable.length) {
+      return {
+        state: 'failed',
+        note: `${unusable[0]}；请在管理网页的「iDRAC 设置 → 许可」导入本机许可，或点「导入许可」选择许可证文件`,
+      };
+    }
     return {
       state: 'none',
       note: `未找到 ${generation} 许可文件（目录：${licenseDirs().join('、') || '未配置'}）`,
@@ -198,7 +279,11 @@ export async function ensureDellLicense(device: Device, password: string): Promi
     }
   }
 
-  const hint = /expired|过期/i.test(lastError) ? '（该机器可能已经用过试用许可，需换正式许可）' : '';
+  const hint = unusable.length
+    ? `（${unusable[0]}）`
+    : /expired|过期/i.test(lastError)
+      ? '（该机器可能已经用过试用许可，需换正式许可）'
+      : '';
   return { state: 'failed', note: `试用许可导入失败：${lastError}${hint}` };
 }
 
@@ -211,6 +296,12 @@ export async function installLicenseFile(
 ): Promise<LicenseResult> {
   const parsed = parseLicense(file);
   if (!parsed) return { state: 'failed', note: '许可导入失败：无法解析该 XML 文件' };
+  if (parsed.serviceTag && device.serial && !sameTag(parsed.serviceTag, device.serial)) {
+    return {
+      state: 'failed',
+      note: `许可导入失败：该许可绑定服务标签 ${parsed.serviceTag}，本机是 ${device.serial}`,
+    };
+  }
   const origin = `${device.scheme}://${device.host}:${device.port}`;
   const client = new RedfishClient(origin, device.username, password);
   const service = await client.raw('GET', '/redfish/v1/LicenseService');

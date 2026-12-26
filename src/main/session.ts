@@ -13,6 +13,7 @@ import type {
 import { VENDORS } from './store';
 import { fitScale } from './layout';
 import { clearDellSessions, closeDellSessions, listDellSessions } from './dell-session';
+import { licenseBlocksConsole } from './dell-license';
 import { ensureDellVnc } from './dell-vnc';
 import {
   RedfishClient,
@@ -502,6 +503,8 @@ export interface SessionHooks {
    * a retry on the current one.
    */
   onReconnect?: (id: string) => void;
+  /** The console cannot run (e.g. missing iDRAC license): bring up the BMC web UI. */
+  onShowWeb?: (id: string) => void;
 }
 
 /**
@@ -1057,6 +1060,13 @@ export class KvmSession {
    */
   private scheduleAutoRetry(reason: string): void {
     if (this.disposed || !TRANSIENT_START_FAILURE.test(reason)) return;
+    // A missing/unusable license will not fix itself by retrying: iDRAC closes
+    // the console socket the same way every time, and every retry also throws
+    // away the management web page the user needs to import the license.
+    if (this.licenseProblem() || /许可|licen[cs]e/i.test(reason)) {
+      debugSession({ event: 'auto-retry-skip', id: this.id, reason, license: this.device.license?.state });
+      return;
+    }
     const count = startFailures.get(this.id) ?? 0;
     if (count >= 3) {
       debugSession({ event: 'auto-retry-giveup', id: this.id, reason });
@@ -1070,6 +1080,11 @@ export class KvmSession {
     setTimeout(() => {
       if (this.disposed || this.viewerActive) return;
       if (!['error', 'manual', 'loading', 'login'].includes(this.state)) return;
+      // The license check may have answered while this timer was pending.
+      if (this.licenseProblem()) {
+        this.reportLicenseBlock();
+        return;
+      }
       void this.run<boolean>(loginFormTypedScript(), 1500)
         .catch(() => false)
         .then((typed) => {
@@ -1169,6 +1184,13 @@ export class KvmSession {
 
       if (mode === 'dell-web') {
         if (await this.startDellWebConsole()) return;
+        // iDRAC closes the console socket when the virtual console licence is
+        // missing or issued for another service tag. Say so once and open the
+        // management page so the licence can be imported there.
+        if (this.licenseProblem()) {
+          this.reportLicenseBlock();
+          return;
+        }
         // Keep the specific failure (timeout / websocket error) when the Dell
         // path already set one; fall back to the generic hint otherwise.
         if (this.state !== 'manual' || !this.detail) {
@@ -1406,6 +1428,23 @@ export class KvmSession {
    * iDRAC's session list, bounded: a BMC that just booted answers Redfish
    * slowly and this must never hold up the login itself.
    */
+  /**
+   * iDRAC console without a usable license: the tile cannot show a console, so
+   * the useful thing to do is let the user import one in the BMC web UI.
+   */
+  private licenseProblem(): boolean {
+    return this.device.vendor === 'dell' && licenseBlocksConsole(this.device.license);
+  }
+
+  /** Show the license problem instead of a retry loop, and open the web UI. */
+  private reportLicenseBlock(): void {
+    const license = this.device.license;
+    const note = license?.note || '未安装虚拟控制台许可';
+    this.detail = `虚拟控制台不可用：${note}`;
+    this.setState('manual', this.detail);
+    this.hooks.onShowWeb?.(this.id);
+  }
+
   private async dellSessionPaths(): Promise<string[] | null> {
     const creds = this.resolveCredentials('');
     if (!creds.username || !creds.password) return null;

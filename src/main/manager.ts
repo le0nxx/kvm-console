@@ -23,6 +23,7 @@ export class SessionManager {
     private onDownload?: (id: string, event: import('./types').DownloadEvent) => void,
     private onShortcutInput?: (input: { control: boolean; shift: boolean; alt: boolean; meta: boolean; key: string; code?: string }) => void,
     private onConsoleContents?: (wc: Electron.WebContents) => void,
+    private onShowWeb?: (id: string) => void,
   ) {}
 
   syncOpen(): void {
@@ -48,6 +49,7 @@ export class SessionManager {
           onShortcutInput: (input) => this.onShortcutInput?.(input),
           onConsoleContents: (wc) => this.onConsoleContents?.(wc),
           onReconnect: (id) => this.restart(id),
+          onShowWeb: (id) => this.onShowWeb?.(id),
         },
         this.vnc,
       );

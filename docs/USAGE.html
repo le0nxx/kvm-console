@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>KVM Console 2.3.30 使用说明</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>KVM Console 2.3.31 使用说明</title>
 <style>body{max-width:900px;margin:32px auto;padding:0 20px;font:14px/1.75 "Noto Sans","Noto Sans SC",sans-serif;color:#232627;background:#fcfcfc}h1{font-size:24px}h2{margin-top:28px;border-bottom:1px solid #e3e6e8;padding-bottom:6px}code{background:#eef1f3;padding:1px 5px;border-radius:4px}pre{background:#0f1720;color:#d7e2ee;padding:12px 14px;border-radius:8px;overflow:auto}li{margin:4px 0}</style>
 </head><body>
-<h1>KVM Console 2.3.30 使用说明</h1>
+<h1>KVM Console 2.3.31 使用说明</h1>
 <p>多路网页 KVM 控制台，支持华为/超聚变 iBMC、戴尔 iDRAC、浪潮 ISBMC 及通用 BMC。</p>
 <h2>1. 安装与启动</h2>
 <h3>Linux（Arch）</h3>
-<pre><code class="language-bash">sudo pacman -U kvm-console-2.3.30-1-x86_64.pkg.tar.zst
+<pre><code class="language-bash">sudo pacman -U kvm-console-2.3.31-1-x86_64.pkg.tar.zst
 kvm-console
 </code></pre>
 <p>依赖系统 Electron 与 <code>ws</code>，安装包本身很小。</p>
@@ -172,6 +172,12 @@ kvm-console
 <li>可升级 iDRAC 固件，或在连接时选择 VNC；</li>
 <li>同一台机器不要同时开 VNC 和 Web 控制台。</li>
 </ul>
+<h3>戴尔提示「虚拟控制台不可用：许可不适用于本机」</h3>
+<ul>
+<li>iDRAC 里已安装的许可如果绑定的是另一台机器的服务标签，会照样列在许可列表里（状态 Critical），但虚拟控制台不会启动，控制台连接会立刻断开；</li>
+<li>应用不会反复重连，而是把原因写在窗格里，并自动打开管理网页：在 iDRAC 的「iDRAC 设置 → 许可」导入本机许可后点「重连」即可；</li>
+<li>也可以点窗格上的「导入许可」直接选择本机的许可证 XML 文件（许可绑定的服务标签和本机不一致时会直接提示）。</li>
+</ul>
 <h3>华为 iBMC 弹 kvm.jnlp</h3>
 <ul>
 <li>华为 / 超聚变 iBMC 一律直接进入 HTML5 控制台（<code>/#/kvm_h5</code>），并确认画面已经出现；</li>
@@ -201,6 +207,6 @@ kvm-console
 <li>关闭最后一个标签后焦点会回到主界面。</li>
 </ul>
 <hr />
-<p>版本：2.3.30<br />
+<p>版本：2.3.31<br />
 发布日期：2026-12-10</p>
 </body></html>
