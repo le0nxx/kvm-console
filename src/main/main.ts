@@ -1043,11 +1043,9 @@ function applyWeb(id: string, show: boolean): boolean {
   if (!session) return false;
   if (show && !session.webOpen) {
     const res = session.toggleWeb();
-    if (res.created) {
-      win.contentView.addChildView(res.view);
-      wireConsoleContents(res.view.webContents);
-      res.view.webContents.setAudioMuted(true);
-    }
+    if (res.created) win.contentView.addChildView(res.view);
+    // Idempotent: a prewarmed pane was created before the user asked for it.
+    wireConsoleContents(res.view.webContents);
   } else if (!show && session.webOpen) {
     session.toggleWeb();
   }

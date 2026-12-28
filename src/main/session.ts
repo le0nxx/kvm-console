@@ -48,6 +48,7 @@ import {
   sessionLimitScript,
   startConsoleScript,
   submitLoginScript,
+  vendorThemeSyncScript,
   verifyLoginFieldsScript,
   viewerInputGuardScript,
 } from './scripts';
@@ -66,6 +67,8 @@ export function setFrameBackdrop(color: string): void {
 
 /** Map a page's webContents back to its session (for popup-embed IPC). */
 const sessionsByWebContents = new Map<number, KvmSession>();
+/** One management-page warm-up per BMC host per run keeps session usage sane. */
+const prewarmedWebHosts = new Set<string>();
 export function sessionForWebContents(id: number): KvmSession | undefined {
   return sessionsByWebContents.get(id);
 }
@@ -543,6 +546,14 @@ function wcFocus(wc: Electron.WebContents): void {
   try { wc.focus(); } catch { /* ignore */ }
 }
 
+/** Perceived brightness of a #rrggbb colour: 0 (black) … 255 (white). */
+function hexLuma(hex: string): number {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return 0;
+  const n = parseInt(m[1], 16);
+  return 0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255);
+}
+
 export class KvmSession {
   readonly id: string;
   readonly device: Device;
@@ -563,6 +574,8 @@ export class KvmSession {
   private picturePaused = false;
   private expected?: { visible: boolean; rect: Rect };
   private backdrop = frameBackdrop;
+  /** Bumped on every theme sync so a stale retry loop cannot click twice. */
+  private themeSyncGen = 0;
   private healthPollTimer?: NodeJS.Timeout;
   private viewerInputTimer?: NodeJS.Timeout;
   private viewerFitTimer?: NodeJS.Timeout;
@@ -604,6 +617,8 @@ export class KvmSession {
   /** Detail text of the embedded AMI viewer once its picture is up. */
   private viewerReadyDetail = '';
   private webDownloadHooked = false;
+  /** loadWebHome runs one boot/login flow at a time (prewarm vs. user click). */
+  private webHomeBusy = false;
   private downloadHandler?: (
     event: Electron.Event,
     item: Electron.DownloadItem,
@@ -1119,6 +1134,9 @@ export class KvmSession {
     this.jnlpRecovered = false;
     this.vncActive = false;
     this.stopHealth();
+    // Open the management page in the background while the console connects,
+    // so the web pane is already logged in and painted when asked for.
+    this.prewarmWebPane();
     // Render the BMC UI at a desktop-ish CSS width even inside a small tile.
     // Otherwise responsive BMC dashboards (iDRAC) hide the console entry.
     if (this.device.vendor === 'dell') {
@@ -2755,6 +2773,30 @@ export class KvmSession {
     ]).catch(() => undefined);
   }
 
+  /**
+   * Vendors like Dell ship their own light/dark switch in the management page;
+   * drive it so the page follows the app's day/night mode. Pages without one
+   * are left alone.
+   */
+  private syncVendorTheme(): void {
+    const wc = this.webView?.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    const wantLight = hexLuma(this.backdrop) > 140;
+    const gen = ++this.themeSyncGen;
+    const attempt = async (left: number): Promise<void> => {
+      if (this.disposed || gen !== this.themeSyncGen) return;
+      const res = await this.runIn<string>(wc, vendorThemeSyncScript(wantLight), 3000).catch(() => null);
+      if (res) {
+        debugSession({ event: 'vendor-theme', id: this.id, want: wantLight ? 'light' : 'dark', result: res });
+        return;
+      }
+      // SPAs render their header late; a page without theme support never
+      // reports a switch and the retries simply run out.
+      if (left > 0) setTimeout(() => void attempt(left - 1), 1500);
+    };
+    void attempt(5);
+  }
+
   /** Rounded pane frame injected into the embedded page (views cannot clip natively). */
   private async decorateFrame(): Promise<void> {
     if (this.disposed) return;
@@ -3343,6 +3385,13 @@ export class KvmSession {
     } catch {
       /* ignore */
     }
+    try {
+      // While the management page boots, the pane shows this colour instead
+      // of a black void.
+      this.webView?.setBackgroundColor(color);
+    } catch {
+      /* ignore */
+    }
     if (this.vncActive) {
       const bg = JSON.stringify(color);
       void this.view.webContents
@@ -3362,8 +3411,12 @@ export class KvmSession {
       // body; recolour it here so a theme switch never leaves bright bands.
       void this.paintPageBackdrop(this.activeContents());
     }
-    // Re-run the fit so the letterbox around the picture changes colour too.
-    if (changed) void this.fitConsolePicture();
+    // Re-run the fit so the letterbox around the picture changes colour too;
+    // a vendor page with its own theme switch (iDRAC) follows the app too.
+    if (changed) {
+      this.syncVendorTheme();
+      void this.fitConsolePicture();
+    }
   }
 
   /** True when the on-screen surface no longer matches what the layout asked for. */
@@ -4072,6 +4125,21 @@ export class KvmSession {
     return `kvm-web-${this.id}`;
   }
 
+  /**
+   * Warm the management page (loaded and logged in) in the background while
+   * the console connects, so the pane paints the moment the user asks for it.
+   */
+  private prewarmWebPane(): void {
+    if (this.disposed || this.webOpen || this.webView) return;
+    if (prewarmedWebHosts.has(this.device.host)) return;
+    prewarmedWebHosts.add(this.device.host);
+    try {
+      this.ensureWebView();
+    } catch {
+      /* prewarming is best effort */
+    }
+  }
+
   ensureWebView(opts: { load?: boolean } = {}): WebContentsView {
     if (!this.webView || this.webView.webContents.isDestroyed()) {
       const partition = this.webPartition();
@@ -4096,6 +4164,11 @@ export class KvmSession {
         webPreferences: {
           partition,
           preload: path.join(__dirname, '../preload/session.js'),
+          additionalArguments: [
+            '--kvm-loading=1',
+            `--kvm-loading-theme=${hexLuma(this.backdrop) > 140 ? 'light' : 'dark'}`,
+            `--kvm-loading-host=${this.device.host}`,
+          ],
           nodeIntegrationInSubFrames: true,
           contextIsolation: true,
           sandbox: false,
@@ -4105,7 +4178,7 @@ export class KvmSession {
         },
       });
       try {
-        this.webView.setBackgroundColor('#05070b');
+        this.webView.setBackgroundColor(this.backdrop);
         this.hookFrameShortcuts(this.webView.webContents);
         try { this.webView.setBorderRadius(12); } catch { /* older Electron */ }
         this.webView.webContents.setAudioMuted(true);
@@ -4129,22 +4202,32 @@ export class KvmSession {
   }
 
   async loadWebHome(): Promise<void> {
-    if (!this.webView) return;
+    if (!this.webView || this.webHomeBusy) return;
+    this.webHomeBusy = true;
     try {
-      await this.webView.webContents.loadURL(this.baseUrl());
-    } catch {
-      /* keep whatever the BMC returned */
+      try {
+        await this.webView.webContents.loadURL(this.baseUrl());
+      } catch {
+        /* keep whatever the BMC returned */
+      }
+      // AMI firmware bounces a second tab of the same session to blank.html; if
+      // that happened before we recognised the UI, reopen it in its own jar.
+      if (!this.amiUi && /\/blank\.html(?:[?#]|$)/i.test(this.webView.webContents.getURL())) {
+        this.amiUi = true;
+        await this.rebuildWebView();
+        return;
+      }
+      await this.attemptWebLogin();
+      // Sync before the notice pass: its ~12 s quiet loop would otherwise leave
+      // the freshly booted dashboard on the vendor's own theme first. The sync
+      // retries quietly and covers the SPA finishing its boot.
+      this.syncVendorTheme();
+      await this.dismissWebWarnings();
+      await this.decorateWebFrame();
+      this.syncVendorTheme();
+    } finally {
+      this.webHomeBusy = false;
     }
-    // AMI firmware bounces a second tab of the same session to blank.html; if
-    // that happened before we recognised the UI, reopen it in its own jar.
-    if (!this.amiUi && /\/blank\.html(?:[?#]|$)/i.test(this.webView.webContents.getURL())) {
-      this.amiUi = true;
-      await this.rebuildWebView();
-      return;
-    }
-    await this.attemptWebLogin();
-    await this.dismissWebWarnings();
-    await this.decorateWebFrame();
   }
 
   /** Recreate the web pane with its own cookie jar (AMI single-tab policy). */
@@ -4328,8 +4411,10 @@ export class KvmSession {
       if (!user || !pass) return;
       let kickedSessions = false;
       // A fixed window: the SPA may render its form only after the router has
-      // settled, and judging by the URL alone skipped the login entirely.
-      const deadline = Date.now() + 30_000;
+      // settled, and judging by the URL alone skipped the login entirely. The
+      // flow now runs in the background (pane prewarm), so a slow BMC booting
+      // its SPA for half a minute is fine to keep waiting for.
+      const deadline = Date.now() + 120_000;
       let attempts = 0;
       while (Date.now() < deadline && !this.disposed) {
         attempts += 1;

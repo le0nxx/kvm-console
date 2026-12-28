@@ -60,6 +60,7 @@ KVM Console 用**连接历史 + 网段扫描**代替设备台账，不强制命�
 | 重连/重置 | 按目标重连（等同关闭窗格重开，会话彻底重建）；重置会清除本机凭据、Cookie、VNC/许可缓存 |
 | 下载 | 统一保存到 `下载/KVM-Console`；顶栏下载按钮常驻，圆形进度，点击打开下载管理 |
 | 主题/语言 | 自动跟随系统明暗；中文/English 自动按系统语言选择 |
+| 厂商页主题 | 管理网页自带明暗切换（如戴尔 iDRAC 9）时，跟随应用的日间/夜间模式 |
 
 ## 支持的设备
 
@@ -113,7 +114,7 @@ curl -sk -u <用户>:<密码> https://<BMC>/redfish/v1/Systems/<上一步的 id>
 ### Arch Linux
 
 ```bash
-sudo pacman -U kvm-console-2.3.31-1-x86_64.pkg.tar.zst
+sudo pacman -U kvm-console-2.3.32-1-x86_64.pkg.tar.zst
 kvm-console
 ```
 

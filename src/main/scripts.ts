@@ -657,6 +657,35 @@ export function dismissPostLoginScript(): string {
   })()`;
 }
 
+/**
+ * Keep a vendor management page's own light/dark presentation in step with the
+ * app theme. iDRAC 9 keys its whole stylesheet off `html[data-theme]` plus a
+ * `light-theme`/`dark-theme` class, so write those directly instead of driving
+ * its header button: one attribute write restyles the page instantly and does
+ * not depend on vendor chrome that renders late or only on hover. Pages
+ * without the convention are left untouched. Returns 'applied:<mode>',
+ * 'ok:<mode>' when the page already matches, or null when the page has no
+ * theme support (the caller then retries while a slow SPA is still booting).
+ */
+export function vendorThemeSyncScript(wantLight: boolean): string {
+  return `(() => {
+    const de = document.documentElement;
+    const known = (v) => v === 'light' || v === 'dark';
+    const has = /(^|\\s)(light|dark)-theme(\\s|$)/.test(de.getAttribute('class') || '')
+      || known(de.getAttribute('data-theme'));
+    if (!has) return null;
+    const want = ${wantLight ? "'light'" : "'dark'"};
+    const before = de.getAttribute('data-theme');
+    // One-shot write: the vendor stylesheet follows these attributes
+    // immediately. No watcher stays behind — the SPA rewrites classes during
+    // boot and a persistent observer can fight it into an unresponsive page.
+    de.setAttribute('data-theme', want);
+    de.classList.remove('light-theme', 'dark-theme');
+    de.classList.add(want + '-theme');
+    return (before === want ? 'ok:' : 'applied:') + want;
+  })()`;
+}
+
 export function kvmLimitScript(): string {
   return `(() => {
     const t = (document.body && document.body.innerText) || '';

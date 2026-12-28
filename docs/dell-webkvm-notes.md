@@ -80,3 +80,15 @@
 **这解释了“连上了但一直黑屏”**：不发送 `F7 00 F9` 时，iDRAC 会认为该控制台会话仍然有效，把视频通道继续绑在旧连接上；之后新建的会话 WebSocket 能连上、也能协商像素格式，但收不到任何 `FramebufferUpdate`，面板表现为 connected 却全黑。发一次窗口关闭帧，下一个会话立刻恢复出画面（实测 R6625：连续 3 次重连每次都正常出画面；修复前只有进程重启后的第一次有画面）。
 
 key2 回包同样确认：`F7 B3 + key2(ascii) + 8 个 0x00`。
+
+## 2026-12-27 主题同步（不走按钮）
+
+- 登录后实测 DOM：整个主题机制就是 `<html data-theme="light|dark" class="light-theme|dark-theme">`，页面样式随属性即时切换；主题偏好不在 `localStorage`/`sessionStorage`（翻转属性即可重绘）。
+- 顶栏的 Light/Dark 切换按钮在静止 DOM 里**没有任何可识别标签**（tooltip 悬停时才生成），因此不要驱动按钮。
+- 本软件在管理页就绪后、以及应用主题切换时，注入 `vendorThemeSyncScript` 直接写 `data-theme` + 主题类（保留无关类），只做一次性写入（不驻留 MutationObserver——观察者会在 SPA 引导期与其类名写入互相触发，实测把页面卡成黑屏几十秒），主题在登录完成后立刻同步一次并静默重试覆盖 SPA 启动期。
+- 页面没有该约定（iBMC/浪潮旧固件等）时脚本返回 null，不做任何事。
+
+## 2026-12-27 后台预热
+
+- 会话启动时并行预热管理页（登录一并完成），点击「Web」时画面已在；每台 BMC 每次运行只预热一个网页会话，避免挤占 GUI 会话槽。缓存保持内存级（不落盘）。
+- 加载期的窗格画面由 web 面板 preload 注入（`preload/web-loading.ts`）：主题色底 + 转圈 + 主机名，`load` 即自动移除；preload 早于解析器创建 `<html>`，因此用 MutationObserver 等根节点出现再挂载（直接挂会因 `documentElement` 为 null 抛错被吞）。
